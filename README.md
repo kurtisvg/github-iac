@@ -5,4 +5,4 @@ inside that repository.
 
 ## Development
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for setup, run, build, and layout details.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for setup, run, build, lint, test, and layout details.
