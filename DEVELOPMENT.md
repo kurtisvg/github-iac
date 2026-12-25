@@ -20,6 +20,34 @@ Build the `gh-iac` binary:
 go build -o gh-iac .
 ```
 
+## Lint
+
+Run [`golangci-lint`](https://golangci-lint.run/) using `.golangci.yml`:
+
+```sh
+golangci-lint run
+```
+
+Verify module files stay tidy:
+
+```sh
+go mod tidy -diff
+```
+
+## Test
+
+Run the test suite with the race detector:
+
+```sh
+go test -race ./...
+```
+
+Check statement coverage (CI enforces `>=90%` initially, working up to `98%`):
+
+```sh
+go test -race -cover ./...
+```
+
 ## Layout
 
 ```text
