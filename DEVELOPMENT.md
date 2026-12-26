@@ -56,5 +56,6 @@ go test -race -cover ./...
 ├── cmd/                  CLI commands, flags, I/O wiring, and exit codes
 └── internal/
     ├── config/           YAML config loading and validation
+    ├── github/           GitHub REST client
     └── version/          Application version embedded from version.txt
 ```
