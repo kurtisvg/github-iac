@@ -7,7 +7,7 @@ inside that repository.
 
 Commands that talk to GitHub read these environment variables:
 
-- `GITHUB_TOKEN` — required GitHub token for API authentication.
+- `GITHUB_TOKEN` — required GitHub token for API authentication (`apply` requires repository `Administration: write`, such as a fine-grained token or GitHub App token; the default Actions `GITHUB_TOKEN` does not have this permission).
 - `GITHUB_REPOSITORY` — optional default `owner/name` (overridden by `--repo`).
 
 ## Usage
@@ -22,6 +22,12 @@ Preview changes against GitHub:
 
 ```sh
 gh-iac plan --repo owner/name
+```
+
+Apply changes to GitHub:
+
+```sh
+gh-iac apply --repo owner/name
 ```
 
 ## Development

@@ -38,17 +38,7 @@ func runPlan(cmd *cobra.Command, opts planOptions) error {
 		return err
 	}
 
-	repo, err := resolveRepo(cmd, opts.repo)
-	if err != nil {
-		return err
-	}
-
-	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
-	if token == "" {
-		return errors.New("GITHUB_TOKEN environment variable is required")
-	}
-
-	client, err := github.New(token, repo, opts.clientOpts...)
+	client, err := newGitHubClient(cmd, opts.repo, opts.clientOpts)
 	if err != nil {
 		return err
 	}
@@ -59,6 +49,20 @@ func runPlan(cmd *cobra.Command, opts planOptions) error {
 	}
 	_, err = io.WriteString(cmd.OutOrStdout(), formatChangeSet(cs))
 	return err
+}
+
+func newGitHubClient(cmd *cobra.Command, repoFlag string, clientOpts []github.Option) (*github.Client, error) {
+	repo, err := resolveRepo(cmd, repoFlag)
+	if err != nil {
+		return nil, err
+	}
+
+	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if token == "" {
+		return nil, errors.New("GITHUB_TOKEN environment variable is required")
+	}
+
+	return github.New(token, repo, clientOpts...)
 }
 
 // resolveRepo selects the target repository from --repo first, then
