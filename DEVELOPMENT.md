@@ -42,7 +42,7 @@ Run the test suite with the race detector:
 go test -race ./...
 ```
 
-Check statement coverage (CI enforces `>=90%` initially, working up to `98%`):
+Check statement coverage (CI enforces `>=98%`):
 
 ```sh
 go test -race -cover ./...
@@ -55,5 +55,6 @@ go test -race -cover ./...
 ├── main.go               Entry point that delegates to cmd.Execute()
 ├── cmd/                  CLI commands, flags, I/O wiring, and exit codes
 └── internal/
+    ├── config/           YAML config loading and validation
     └── version/          Application version embedded from version.txt
 ```
