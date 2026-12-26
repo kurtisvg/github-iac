@@ -31,11 +31,19 @@ func newLintCommand() *cobra.Command {
 }
 
 func runLint(cmd *cobra.Command, opts lintOptions) error {
-	if cmd.Flags().Changed("config") && strings.TrimSpace(opts.configPath) == "" {
-		return errors.New("--config must not be empty")
+	if _, err := loadConfig(cmd, opts.configPath); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(cmd.OutOrStdout(), "OK: %q is valid.\n", opts.configPath)
+	return err
+}
+
+func loadConfig(cmd *cobra.Command, configPath string) (config.Config, error) {
+	if cmd.Flags().Changed("config") && strings.TrimSpace(configPath) == "" {
+		return config.Config{}, errors.New("--config must not be empty")
 	}
 
-	_, err := config.Load(opts.configPath)
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		var valErrs config.ValidationErrors
 		if errors.As(err, &valErrs) {
@@ -44,17 +52,18 @@ func runLint(cmd *cobra.Command, opts lintOptions) error {
 			if len(valErrs) == 1 {
 				noun = "error"
 			}
-			return fmt.Errorf("lint failed with %d %s", len(valErrs), noun)
+			return config.Config{}, fmt.Errorf("lint failed with %d %s", len(valErrs), noun)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			if !cmd.Flags().Changed("config") {
-				return fmt.Errorf("config file %q not found (pass --config to specify another path)", opts.configPath)
+				return config.Config{}, fmt.Errorf(
+					"config file %q not found (pass --config to specify another path)",
+					configPath,
+				)
 			}
-			return fmt.Errorf("config file %q not found", opts.configPath)
+			return config.Config{}, fmt.Errorf("config file %q not found", configPath)
 		}
-		return err
+		return config.Config{}, err
 	}
-
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "OK: %q is valid.\n", opts.configPath)
-	return err
+	return cfg, nil
 }
