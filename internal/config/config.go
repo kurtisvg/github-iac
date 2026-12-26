@@ -43,19 +43,28 @@ type RepositoryConfig struct {
 // Description is a validated GitHub repository description.
 type Description string
 
+// ParseDescription validates a repository description string.
+func ParseDescription(raw string) (Description, error) {
+	if hasUnsafeChars(raw) {
+		return "", errors.New("description must be valid UTF-8 without control, newline, or bidi characters")
+	}
+	if utf8.RuneCountInString(raw) > maxDescriptionLength {
+		return "", fmt.Errorf("description must be at most %d characters", maxDescriptionLength)
+	}
+	return Description(raw), nil
+}
+
 // UnmarshalYAML validates that a description is a UTF-8 string without control,
 // newline, or bidi characters and is at most 350 characters long.
 func (d *Description) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
 		return errors.New("description must be a string")
 	}
-	if hasUnsafeChars(n.Value) {
-		return errors.New("description must be valid UTF-8 without control, newline, or bidi characters")
+	desc, err := ParseDescription(n.Value)
+	if err != nil {
+		return err
 	}
-	if utf8.RuneCountInString(n.Value) > maxDescriptionLength {
-		return fmt.Errorf("description must be at most %d characters", maxDescriptionLength)
-	}
-	*d = Description(n.Value)
+	*d = desc
 	return nil
 }
 
@@ -85,4 +94,17 @@ func Parse(file string, data []byte) (Config, error) {
 		}}
 	}
 	return cfg, nil
+}
+
+// Marshal encodes cfg as 2-space-indented YAML and validates the output so
+// exported configs are guaranteed to pass Parse.
+func Marshal(cfg Config) ([]byte, error) {
+	out, err := yaml.Dump(cfg, yaml.WithIndent(2), yaml.WithLineWidth(-1))
+	if err != nil {
+		return nil, fmt.Errorf("marshal config: %w", err)
+	}
+	if _, err := Parse("exported config", out); err != nil {
+		return nil, fmt.Errorf("marshal config: %w", err)
+	}
+	return out, nil
 }

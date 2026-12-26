@@ -30,6 +30,12 @@ Apply changes to GitHub:
 gh-iac apply --repo owner/name
 ```
 
+Export live settings as YAML to stdout:
+
+```sh
+gh-iac export --repo owner/name
+```
+
 ## Development
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for setup, run, build, lint, test, and layout details.
