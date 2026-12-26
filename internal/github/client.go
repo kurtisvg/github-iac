@@ -122,46 +122,58 @@ func New(token string, repo Repo, opts ...Option) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) makeRequest(ctx context.Context, path string, dst any) error {
+func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, dst any) error {
 	target := c.baseURL.JoinPath(path)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	var bodyReader io.Reader
+	if reqBody != nil {
+		payload, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("encode %s %s request: %w", method, path, err)
+		}
+		bodyReader = bytes.NewReader(payload)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), bodyReader)
 	if err != nil {
-		return fmt.Errorf("build request for %s: %w", path, err)
+		return fmt.Errorf("build %s %s request: %w", method, path, err)
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
 	req.Header.Set("User-Agent", c.userAgent)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("github GET %s: %w", path, err)
+		return fmt.Errorf("github %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return fmt.Errorf(
-			"github GET %s redirected (%d); repository may have been renamed or transferred",
-			path, resp.StatusCode,
+			"github %s %s redirected (%d); repository may have been renamed or transferred",
+			method, path, resp.StatusCode,
 		)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("github GET %s: read response: %w", path, err)
+		return fmt.Errorf("github %s %s: read response: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return formatAPIError(http.MethodGet, path, resp.StatusCode, body)
+		return formatAPIError(method, path, resp.StatusCode, body)
 	}
 	if len(body) > maxResponseBytes {
-		return fmt.Errorf("github GET %s: response exceeded %d bytes", path, maxResponseBytes)
+		return fmt.Errorf("github %s %s: response exceeded %d bytes", method, path, maxResponseBytes)
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
-		return fmt.Errorf("github GET %s: unexpected null JSON response", path)
+		return fmt.Errorf("github %s %s: unexpected null JSON response", method, path)
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("github GET %s: decode response: %w", path, err)
+		return fmt.Errorf("github %s %s: decode response: %w", method, path, err)
 	}
 	return nil
 }
