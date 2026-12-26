@@ -30,11 +30,11 @@ jobs:
         run: go build ./...
       - name: Test
         run: go test -race -count=1 -coverpkg=./... -coverprofile="$RUNNER_TEMP/coverage.out" ./...
-      - name: Check coverage (>=90%)
+      - name: Check coverage (>=98%)
         run: |
           go tool cover -func="$RUNNER_TEMP/coverage.out"
           total="$(go tool cover -func="$RUNNER_TEMP/coverage.out" | awk '/^total:/ { print $3 + 0 }')"
-          awk -v cov="$total" 'BEGIN { exit (cov < 90.0) }'
+          awk -v cov="$total" 'BEGIN { exit (cov < 98.0) }'
 
   lint:
     name: lint
