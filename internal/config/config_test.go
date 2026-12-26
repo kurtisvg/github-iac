@@ -102,3 +102,63 @@ func TestLoadFromDisk(t *testing.T) {
 		t.Fatal("expected error for missing file")
 	}
 }
+
+func TestMarshal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("minimal and special descriptions round-trip", func(t *testing.T) {
+		t.Parallel()
+
+		minimal, err := Marshal(Config{Version: 1})
+		if err != nil || string(minimal) != "version: 1\n" {
+			t.Fatalf("Marshal(minimal) = (%q, %v)", minimal, err)
+		}
+
+		cases := []string{
+			"Decentralized CLI",
+			"123",
+			"true",
+			"null",
+			"~",
+			"a: b",
+			"# comment",
+			" lead ",
+			"🚀 Fast CLI",
+			strings.TrimSpace(strings.Repeat("word ", 25)),
+		}
+		for _, raw := range cases {
+			desc, err := ParseDescription(raw)
+			if err != nil {
+				t.Fatalf("ParseDescription(%q) failed: %v", raw, err)
+			}
+			out, err := Marshal(Config{
+				Version:    1,
+				Repository: &RepositoryConfig{Description: &desc},
+			})
+			if err != nil {
+				t.Fatalf("Marshal(%q) failed: %v", raw, err)
+			}
+			if strings.Count(string(out), "\n") != 3 {
+				t.Errorf("Marshal(%q) wrapped lines unexpectedly:\n%s", raw, out)
+			}
+			parsed, err := Parse(".github/config.yaml", out)
+			if err != nil || parsed.Repository == nil || *parsed.Repository.Description != desc {
+				t.Fatalf("round-trip(%q) = (%+v, %v)\nyaml:\n%s", raw, parsed, err, out)
+			}
+		}
+	})
+
+	t.Run("rejects invalid version or unsafe description", func(t *testing.T) {
+		t.Parallel()
+		if _, err := Marshal(Config{Version: 2}); err == nil {
+			t.Fatal("expected error for invalid version")
+		}
+		bad := Description("line1\nline2")
+		if _, err := Marshal(Config{
+			Version:    1,
+			Repository: &RepositoryConfig{Description: &bad},
+		}); err == nil {
+			t.Fatal("expected error for unsafe description")
+		}
+	})
+}
