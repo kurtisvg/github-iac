@@ -39,6 +39,6 @@ func NewCommand() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	}
 	root.SetVersionTemplate("gh-iac {{.Version}}\n")
-	root.AddCommand(newLintCommand(), newPlanCommand())
+	root.AddCommand(newLintCommand(), newPlanCommand(), newApplyCommand())
 	return root
 }
