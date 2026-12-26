@@ -88,7 +88,7 @@ func TestClientMakeRequest(t *testing.T) {
 		var out struct {
 			Description string `json:"description"`
 		}
-		if err := c.makeRequest(context.Background(), "/repos/"+repo.String(), &out); err != nil || out.Description != "ok" {
+		if err := c.makeRequest(context.Background(), http.MethodGet, "/repos/"+repo.String(), nil, &out); err != nil || out.Description != "ok" {
 			t.Fatalf("makeRequest = (%+v, %v), want ok", out, err)
 		}
 	})
@@ -106,7 +106,7 @@ func TestClientMakeRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out map[string]any
-		err = c.makeRequest(context.Background(), "/repos/"+repo.String(), &out)
+		err = c.makeRequest(context.Background(), http.MethodGet, "/repos/"+repo.String(), nil, &out)
 		if err == nil || !strings.Contains(err.Error(), "redirected (301)") {
 			t.Fatalf("got %v, want 301 redirect error", err)
 		}
@@ -142,19 +142,19 @@ func TestClientMakeRequest(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out map[string]any
-		if err := c.makeRequest(context.Background(), "/big", &out); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		if err := c.makeRequest(context.Background(), http.MethodGet, "/big", nil, &out); err == nil || !strings.Contains(err.Error(), "exceeded") {
 			t.Fatalf("/big got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), "/big-err", &out); err == nil || !strings.Contains(err.Error(), "502 Bad Gateway") {
+		if err := c.makeRequest(context.Background(), http.MethodGet, "/big-err", nil, &out); err == nil || !strings.Contains(err.Error(), "502 Bad Gateway") {
 			t.Fatalf("/big-err got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), "/null", &out); err == nil || !strings.Contains(err.Error(), "unexpected null") {
+		if err := c.makeRequest(context.Background(), http.MethodGet, "/null", nil, &out); err == nil || !strings.Contains(err.Error(), "unexpected null") {
 			t.Fatalf("/null got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), "/badjson", &out); err == nil || !strings.Contains(err.Error(), "decode response") {
+		if err := c.makeRequest(context.Background(), http.MethodGet, "/badjson", nil, &out); err == nil || !strings.Contains(err.Error(), "decode response") {
 			t.Fatalf("/badjson got %v", err)
 		}
-		err = c.makeRequest(context.Background(), "/forbidden", &out)
+		err = c.makeRequest(context.Background(), http.MethodGet, "/forbidden", nil, &out)
 		if err == nil || !strings.Contains(err.Error(), "403 Forbidden") ||
 			!strings.Contains(err.Error(), `"bad \x1b[31m\u200f"`) {
 			t.Fatalf("/forbidden got %v", err)
@@ -162,8 +162,11 @@ func TestClientMakeRequest(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := c.makeRequest(ctx, "/forbidden", &out); err == nil {
+		if err := c.makeRequest(ctx, http.MethodGet, "/forbidden", nil, &out); err == nil {
 			t.Fatal("expected error for cancelled context")
+		}
+		if err := c.makeRequest(context.Background(), http.MethodPatch, "/badbody", make(chan int), nil); err == nil {
+			t.Fatal("expected encode error for unmarshalable body")
 		}
 	})
 }

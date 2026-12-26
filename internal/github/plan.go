@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/kurtisvg/github-iac/internal/config"
 )
@@ -43,6 +44,8 @@ func (c Change) String() string {
 type ChangeSet struct {
 	Repo    Repo
 	Changes []Change
+
+	repoPatch *repoSettings
 }
 
 // Empty reports whether no changes are planned.
@@ -50,8 +53,11 @@ func (cs ChangeSet) Empty() bool {
 	return len(cs.Changes) == 0
 }
 
-type repoResponse struct {
-	Description *string `json:"description"`
+// repoSettings is the GitHub REST wire representation of managed repository
+// settings. Destructive or visibility fields (private, visibility, archived)
+// are intentionally absent.
+type repoSettings struct {
+	Description *string `json:"description,omitempty"`
 }
 
 // Plan fetches live GitHub settings for managed sections in cfg and returns
@@ -62,8 +68,8 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 		return cs, nil
 	}
 
-	var live repoResponse
-	if err := c.makeRequest(ctx, "/repos/"+c.repo.String(), &live); err != nil {
+	var live repoSettings
+	if err := c.makeRequest(ctx, http.MethodGet, "/repos/"+c.repo.String(), nil, &live); err != nil {
 		return ChangeSet{}, err
 	}
 
@@ -79,6 +85,7 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 			Kind:     ChangeUpdate,
 			Summary:  fmt.Sprintf("%q -> %q", current, desired),
 		})
+		cs.repoPatch = &repoSettings{Description: &desired}
 	}
 	return cs, nil
 }
