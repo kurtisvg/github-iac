@@ -27,10 +27,11 @@ var (
 
 // RepositoryConfig holds managed repository settings.
 type RepositoryConfig struct {
-	Description *Description    `yaml:"description,omitempty"`
-	Homepage    *Homepage       `yaml:"homepage,omitempty"`
-	Topics      *Topics         `yaml:"topics,omitempty"`
-	Features    *FeaturesConfig `yaml:"features,omitempty"`
+	Description  *Description        `yaml:"description,omitempty"`
+	Homepage     *Homepage           `yaml:"homepage,omitempty"`
+	Topics       *Topics             `yaml:"topics,omitempty"`
+	Features     *FeaturesConfig     `yaml:"features,omitempty"`
+	PullRequests *PullRequestsConfig `yaml:"pull_requests,omitempty"`
 }
 
 // FeaturesConfig holds GitHub repository feature toggles.

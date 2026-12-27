@@ -71,6 +71,11 @@ func Parse(file string, data []byte) (Config, error) {
 			Message: "version is required and must be 1",
 		}}
 	}
+	if cfg.Repository != nil && cfg.Repository.PullRequests != nil {
+		if errs := cfg.Repository.PullRequests.validate(file); len(errs) > 0 {
+			return Config{}, errs
+		}
+	}
 	return cfg, nil
 }
 
