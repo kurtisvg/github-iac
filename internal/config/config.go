@@ -72,8 +72,12 @@ func Parse(file string, data []byte) (Config, error) {
 		}}
 	}
 	if cfg.Repository != nil && cfg.Repository.PullRequests != nil {
-		if errs := cfg.Repository.PullRequests.validate(file); len(errs) > 0 {
-			return Config{}, errs
+		if err := cfg.Repository.PullRequests.Validate(); err != nil {
+			return Config{}, ValidationErrors{{
+				File:    file,
+				Field:   "repository.pull_requests",
+				Message: err.Error(),
+			}}
 		}
 	}
 	return cfg, nil
