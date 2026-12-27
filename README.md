@@ -7,12 +7,12 @@ inside that repository.
 
 Commands that talk to GitHub read these environment variables:
 
-- `GITHUB_TOKEN` — required GitHub token for API authentication (`Administration: Read-only` enables Actions `plan`/`export`; `Administration: Read and write` is required for pull request merge settings and `apply`; the default Actions `GITHUB_TOKEN` cannot write repository settings).
+- `GITHUB_TOKEN` — required GitHub token for API authentication (`Administration: Read-only` enables Actions `plan`/`export`; `Administration: Read and write` is required for pull request merge settings and `apply`; `Issues: Read-only` enables label `export`/`plan` and `Issues: Read and write` is required to `apply` labels; the default Actions `GITHUB_TOKEN` cannot write repository settings).
 - `GITHUB_REPOSITORY` — optional default `owner/name` (overridden by `--repo`).
 
 ## Usage
 
-Start by exporting your repository's live settings as YAML (omitted fields stay unmanaged):
+Start by exporting your repository's live settings as YAML (omitted fields stay unmanaged; when `labels` is present, unlisted labels are pruned and `labels: {}` removes all labels):
 
 ```sh
 gh-iac export --repo owner/name

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -14,6 +16,18 @@ type labelResponse struct {
 	Name        string  `json:"name"`
 	Color       string  `json:"color"`
 	Description *string `json:"description"`
+}
+
+type labelCreatePayload struct {
+	Name        string `json:"name"`
+	Color       string `json:"color"`
+	Description string `json:"description"`
+}
+
+type labelUpdatePayload struct {
+	NewName     string                   `json:"new_name,omitempty"`
+	Color       string                   `json:"color"`
+	Description *config.LabelDescription `json:"description,omitempty"`
 }
 
 type labelOp struct {
@@ -166,4 +180,81 @@ func (c *Client) planLabels(ctx context.Context, desired config.LabelsConfig) ([
 	}
 
 	return changes, ops, nil
+}
+
+func (c *Client) createLabel(ctx context.Context, payload labelCreatePayload) (labelResponse, error) {
+	return requestJSON[labelResponse](ctx, c, http.MethodPost, "/repos/"+c.repo.String()+"/labels", nil, payload)
+}
+
+func (c *Client) updateLabel(ctx context.Context, currentName string, payload labelUpdatePayload) (labelResponse, error) {
+	path := "/repos/" + c.repo.String() + "/labels/" + url.PathEscape(currentName)
+	return requestJSON[labelResponse](ctx, c, http.MethodPatch, path, nil, payload)
+}
+
+func (c *Client) deleteLabel(ctx context.Context, name string) error {
+	path := "/repos/" + c.repo.String() + "/labels/" + url.PathEscape(name)
+	body, err := c.makeRequest(ctx, http.MethodDelete, path, nil, nil)
+	if err != nil {
+		return err
+	}
+	if len(body) != 0 {
+		return fmt.Errorf("github DELETE %s: expected empty response body", path)
+	}
+	return nil
+}
+
+func (c *Client) applyLabels(ctx context.Context, ops []labelOp) error {
+	base := "/repos/" + c.repo.String() + "/labels"
+	for _, op := range ops {
+		switch op.kind {
+		case ChangeCreate:
+			var desc string
+			if op.description != nil {
+				desc = string(*op.description)
+			}
+			got, err := c.createLabel(ctx, labelCreatePayload{
+				Name:        op.name,
+				Color:       op.color,
+				Description: desc,
+			})
+			if err != nil {
+				return err
+			}
+			if err := verifyLabelResponse(http.MethodPost, base, op, got); err != nil {
+				return err
+			}
+		case ChangeUpdate:
+			payload := labelUpdatePayload{
+				Color:       op.color,
+				Description: op.description,
+			}
+			if op.currentName != op.name {
+				payload.NewName = op.name
+			}
+			got, err := c.updateLabel(ctx, op.currentName, payload)
+			if err != nil {
+				return err
+			}
+			path := base + "/" + url.PathEscape(op.currentName)
+			if err := verifyLabelResponse(http.MethodPatch, path, op, got); err != nil {
+				return err
+			}
+		case ChangeDelete:
+			if err := c.deleteLabel(ctx, op.currentName); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func verifyLabelResponse(method, path string, op labelOp, got labelResponse) error {
+	actual, err := parseLabel(got)
+	if err != nil {
+		return fmt.Errorf("github %s %s: %w", method, path, err)
+	}
+	if ch, changed := diffLabel(actual, op.name, op.color, op.description); changed {
+		return fmt.Errorf("github %s %s: applied label still differs: %s", method, path, ch)
+	}
+	return nil
 }

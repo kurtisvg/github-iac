@@ -55,6 +55,12 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 			return err
 		}
 	}
+
+	if len(cs.labelOps) > 0 {
+		if err := c.applyLabels(ctx, cs.labelOps); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
