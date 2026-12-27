@@ -12,6 +12,12 @@ Commands that talk to GitHub read these environment variables:
 
 ## Usage
 
+Start by exporting your repository's live settings as YAML (omitted fields stay unmanaged):
+
+```sh
+gh-iac export --repo owner/name
+```
+
 Validate `.github/config.yaml`:
 
 ```sh
@@ -28,12 +34,6 @@ Apply changes to GitHub:
 
 ```sh
 gh-iac apply --repo owner/name
-```
-
-Export live settings as YAML to stdout:
-
-```sh
-gh-iac export --repo owner/name
 ```
 
 ## Development
