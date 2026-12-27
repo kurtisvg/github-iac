@@ -161,6 +161,10 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 		liveJSON := `{"description":"ok","homepage":"https://example.com","allow_merge_commit":false,"allow_squash_merge":true,"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY","allow_rebase_merge":false,"allow_update_branch":true,"allow_auto_merge":true,"delete_branch_on_merge":true}`
 		var patchReply string
 		c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/repos/kurtisvg/github-iac/actions/permissions/workflow" {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(liveJSON))
 				return
@@ -214,7 +218,13 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				c := newClient(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.body)) })
+				c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/repos/kurtisvg/github-iac/actions/permissions/workflow" {
+						_, _ = w.Write([]byte(`{}`))
+						return
+					}
+					_, _ = w.Write([]byte(tc.body))
+				})
 				cfg, err := c.Export(context.Background())
 				if tc.wantErr != "" {
 					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {

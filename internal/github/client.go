@@ -164,10 +164,13 @@ func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, 
 		return fmt.Errorf("github %s %s: read response: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return formatAPIError(method, path, resp.StatusCode, body)
+		return formatAPIError(method, path, resp.StatusCode, resp.Header, body)
 	}
 	if len(body) > maxResponseBytes {
 		return fmt.Errorf("github %s %s: response exceeded %d bytes", method, path, maxResponseBytes)
+	}
+	if dst == nil {
+		return nil
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
 		return fmt.Errorf("github %s %s: unexpected null JSON response", method, path)
@@ -178,15 +181,26 @@ func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, 
 	return nil
 }
 
-func formatAPIError(method, path string, status int, body []byte) error {
-	var apiErr struct {
+type apiError struct {
+	status      int
+	rateLimited bool
+	message     string
+}
+
+func (e *apiError) Error() string { return e.message }
+
+func formatAPIError(method, path string, status int, headers http.Header, body []byte) error {
+	var parsed struct {
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(body, &apiErr) == nil && apiErr.Message != "" {
-		return fmt.Errorf(
-			"github %s %s failed (%d %s): %q",
-			method, path, status, http.StatusText(status), apiErr.Message,
-		)
+	msg := fmt.Sprintf("github %s %s failed (%d %s)", method, path, status, http.StatusText(status))
+	if json.Unmarshal(body, &parsed) == nil && parsed.Message != "" {
+		msg = fmt.Sprintf("%s: %q", msg, parsed.Message)
 	}
-	return fmt.Errorf("github %s %s failed (%d %s)", method, path, status, http.StatusText(status))
+	lowerMsg := strings.ToLower(parsed.Message)
+	rateLimited := status == http.StatusTooManyRequests ||
+		(status == http.StatusForbidden &&
+			(headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" ||
+				strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "abuse")))
+	return &apiError{status: status, rateLimited: rateLimited, message: msg}
 }

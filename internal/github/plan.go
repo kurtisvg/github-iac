@@ -48,9 +48,11 @@ type ChangeSet struct {
 	Repo    Repo
 	Changes []Change
 
-	repoPatch   *repoPatch
-	desiredRepo *config.RepositoryConfig
-	topicsPatch *[]string
+	repoPatch      *repoPatch
+	desiredRepo    *config.RepositoryConfig
+	topicsPatch    *[]string
+	actionsPatch   *workflowPermissions
+	desiredActions *config.ActionsConfig
 }
 
 // Empty reports whether no changes are planned.
@@ -91,38 +93,46 @@ type topicsPayload struct {
 // the differences without making any write requests.
 func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error) {
 	cs := ChangeSet{Repo: c.repo}
-	if !hasRepoSettings(cfg.Repository) {
-		return cs, nil
+	if hasRepoSettings(cfg.Repository) {
+		if err := c.planRepository(ctx, cfg.Repository, &cs); err != nil {
+			return ChangeSet{}, err
+		}
 	}
+	if err := c.planActions(ctx, cfg.Actions, &cs); err != nil {
+		return ChangeSet{}, err
+	}
+	return cs, nil
+}
 
+func (c *Client) planRepository(ctx context.Context, r *config.RepositoryConfig, cs *ChangeSet) error {
 	path := "/repos/" + c.repo.String()
 	var live repoResponse
 	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &live); err != nil {
-		return ChangeSet{}, err
+		return err
 	}
 
-	changes, err := diffRepo(live, cfg.Repository)
+	changes, err := diffRepo(live, r)
 	if err != nil {
-		return ChangeSet{}, fmt.Errorf("github GET %s: %w", path, err)
+		return fmt.Errorf("github GET %s: %w", path, err)
 	}
 	cs.Changes = append(cs.Changes, changes...)
 	if len(changes) > 0 {
-		patch := toRepoPatch(cfg.Repository)
+		patch := toRepoPatch(r)
 		cs.repoPatch = &patch
-		desired := *cfg.Repository
+		desired := *r
 		cs.desiredRepo = &desired
 	}
-	if cfg.Repository.Topics != nil {
-		ch, desiredTopics, err := diffTopics(live.Topics, *cfg.Repository.Topics)
+	if r.Topics != nil {
+		ch, desiredTopics, err := diffTopics(live.Topics, *r.Topics)
 		if err != nil {
-			return ChangeSet{}, fmt.Errorf("github GET %s: %w", path, err)
+			return fmt.Errorf("github GET %s: %w", path, err)
 		}
 		if desiredTopics != nil {
 			cs.Changes = append(cs.Changes, ch)
 			cs.topicsPatch = desiredTopics
 		}
 	}
-	return cs, nil
+	return nil
 }
 
 // diffRepo compares live GitHub repository settings against desired config and
