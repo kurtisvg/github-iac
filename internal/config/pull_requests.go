@@ -124,40 +124,19 @@ type PullRequestsConfig struct {
 
 // Validate checks merge method enums and cross-field invariants.
 func (p *PullRequestsConfig) Validate() error {
-	if errs := p.validationMessages(); len(errs) > 0 {
-		return errors.New(errs[0])
-	}
-	return nil
-}
-
-func (p *PullRequestsConfig) validate(file string) ValidationErrors {
-	msgs := p.validationMessages()
-	errs := make(ValidationErrors, 0, len(msgs))
-	for _, msg := range msgs {
-		errs = append(errs, ValidationError{
-			File:    file,
-			Field:   "repository.pull_requests",
-			Message: msg,
-		})
-	}
-	return errs
-}
-
-func (p *PullRequestsConfig) validationMessages() []string {
-	var msgs []string
 	if p.MergeCommit != nil {
 		if _, err := ParseMergeCommit(p.MergeCommit.value); err != nil {
-			msgs = append(msgs, err.Error())
+			return err
 		}
 	}
 	if p.SquashMerge != nil {
 		if _, err := ParseSquashMerge(p.SquashMerge.value); err != nil {
-			msgs = append(msgs, err.Error())
+			return err
 		}
 	}
 	if p.MergeCommit != nil && p.SquashMerge != nil && p.RebaseMerge != nil &&
 		!p.MergeCommit.Enabled() && !p.SquashMerge.Enabled() && !bool(*p.RebaseMerge) {
-		msgs = append(msgs, "at least one merge method (merge_commit, squash_merge, or rebase_merge) must be enabled")
+		return errors.New("at least one merge method (merge_commit, squash_merge, or rebase_merge) must be enabled")
 	}
-	return msgs
+	return nil
 }
