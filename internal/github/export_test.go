@@ -18,22 +18,22 @@ func TestClientExport(t *testing.T) {
 	tests := []struct {
 		name     string
 		liveJSON string
-		wantDesc *string
+		wantDesc string
 	}{
 		{
 			name:     "exports non-empty description",
 			liveJSON: `{"description":"Decentralized CLI"}`,
-			wantDesc: ptr("Decentralized CLI"),
+			wantDesc: "Decentralized CLI",
 		},
 		{
-			name:     "omits repository when description is null",
+			name:     "exports empty description when live is null",
 			liveJSON: `{"description":null}`,
-			wantDesc: nil,
+			wantDesc: "",
 		},
 		{
-			name:     "omits repository when description is empty",
+			name:     "exports empty description when live is empty",
 			liveJSON: `{"description":""}`,
-			wantDesc: nil,
+			wantDesc: "",
 		},
 	}
 
@@ -56,16 +56,9 @@ func TestClientExport(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Export failed: %v", err)
 			}
-			if cfg.Version != 1 {
-				t.Fatalf("Version = %d, want 1", cfg.Version)
-			}
-			if tc.wantDesc == nil {
-				if cfg.Repository != nil {
-					t.Fatalf("Repository = %+v, want nil", cfg.Repository)
-				}
-			} else if cfg.Repository == nil || cfg.Repository.Description == nil ||
-				string(*cfg.Repository.Description) != *tc.wantDesc {
-				t.Fatalf("Repository = %+v, want description %q", cfg.Repository, *tc.wantDesc)
+			if cfg.Version != 1 || cfg.Repository == nil || cfg.Repository.Description == nil ||
+				string(*cfg.Repository.Description) != tc.wantDesc {
+				t.Fatalf("Export = %+v, want version=1 description=%q", cfg, tc.wantDesc)
 			}
 
 			// Round-trip invariant: Marshal -> Parse -> Plan must produce zero changes.
@@ -118,5 +111,3 @@ func TestClientExport(t *testing.T) {
 		}
 	})
 }
-
-func ptr(s string) *string { return &s }
