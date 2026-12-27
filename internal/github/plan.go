@@ -104,10 +104,14 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 	return cs, nil
 }
 
+func (c *Client) getRepo(ctx context.Context) (repoResponse, error) {
+	return requestJSON[repoResponse](ctx, c, http.MethodGet, "/repos/"+c.repo.String(), nil, nil)
+}
+
 func (c *Client) planRepository(ctx context.Context, r *config.RepositoryConfig, cs *ChangeSet) error {
 	path := "/repos/" + c.repo.String()
-	var live repoResponse
-	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &live); err != nil {
+	live, err := c.getRepo(ctx)
+	if err != nil {
 		return err
 	}
 

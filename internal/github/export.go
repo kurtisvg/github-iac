@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	"github.com/kurtisvg/github-iac/internal/config"
 )
@@ -11,8 +10,8 @@ import (
 // Export fetches live GitHub settings for the repository and builds a
 // validated Config.
 func (c *Client) Export(ctx context.Context) (config.Config, error) {
-	var live repoResponse
-	if err := c.makeRequest(ctx, http.MethodGet, "/repos/"+c.repo.String(), nil, &live); err != nil {
+	live, err := c.getRepo(ctx)
+	if err != nil {
 		return config.Config{}, err
 	}
 

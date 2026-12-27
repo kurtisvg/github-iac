@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,6 +25,9 @@ const (
 	// Cap API response bodies at 1 MiB to bound memory use against broken
 	// proxies or unexpectedly large responses.
 	maxResponseBytes = 1 << 20
+	pageSize         = 100
+	// Cap paginated responses at 50 pages (5,000 items at per_page=100).
+	maxPages = 50
 )
 
 // Printable non-space ASCII bytes (0x21-0x7e) keep Authorization headers valid
@@ -122,22 +127,28 @@ func New(token string, repo Repo, opts ...Option) (*Client, error) {
 	}, nil
 }
 
-func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, dst any) error {
-	target := c.baseURL.JoinPath(path)
-
+// makeRequest sends one authenticated GitHub REST request with standard
+// headers, path-traversal protection, redirect refusal, and a 1 MiB response cap.
+func (c *Client) makeRequest(ctx context.Context, method, path string, query url.Values, reqBody any) ([]byte, error) {
 	var bodyReader io.Reader
 	if reqBody != nil {
 		payload, err := json.Marshal(reqBody)
 		if err != nil {
-			return fmt.Errorf("encode %s %s request: %w", method, path, err)
+			return nil, fmt.Errorf("encode %s %s request: %w", method, path, err)
 		}
 		bodyReader = bytes.NewReader(payload)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, target.String(), bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL.String()+path, bodyReader)
 	if err != nil {
-		return fmt.Errorf("build %s %s request: %w", method, path, err)
+		return nil, fmt.Errorf("build %s %s request: %w", method, path, err)
 	}
+	// Prevent "." or ".." path segments from resolving out of the target endpoint.
+	if hasDotSegment(req.URL.Path) {
+		return nil, fmt.Errorf("github %s %q: request path contains disallowed segments", method, path)
+	}
+	req.URL.RawQuery = query.Encode()
+
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", apiVersion)
@@ -148,12 +159,12 @@ func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, 
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("github %s %s: %w", method, path, err)
+		return nil, fmt.Errorf("github %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"github %s %s redirected (%d); repository may have been renamed or transferred",
 			method, path, resp.StatusCode,
 		)
@@ -161,24 +172,63 @@ func (c *Client) makeRequest(ctx context.Context, method, path string, reqBody, 
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("github %s %s: read response: %w", method, path, err)
+		return nil, fmt.Errorf("github %s %s: read response: %w", method, path, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return formatAPIError(method, path, resp.StatusCode, resp.Header, body)
+		return nil, formatAPIError(method, path, resp.StatusCode, resp.Header, body)
 	}
 	if len(body) > maxResponseBytes {
-		return fmt.Errorf("github %s %s: response exceeded %d bytes", method, path, maxResponseBytes)
+		return nil, fmt.Errorf("github %s %s: response exceeded %d bytes", method, path, maxResponseBytes)
 	}
-	if dst == nil {
-		return nil
+	return body, nil
+}
+
+// requestJSON sends a request and decodes its non-null JSON response into T.
+func requestJSON[T any](ctx context.Context, c *Client, method, path string, query url.Values, reqBody any) (T, error) {
+	var zero T
+	body, err := c.makeRequest(ctx, method, path, query, reqBody)
+	if err != nil {
+		return zero, err
 	}
 	if bytes.Equal(bytes.TrimSpace(body), []byte("null")) {
-		return fmt.Errorf("github %s %s: unexpected null JSON response", method, path)
+		return zero, fmt.Errorf("github %s %s: unexpected null JSON response", method, path)
 	}
-	if err := json.Unmarshal(body, dst); err != nil {
-		return fmt.Errorf("github %s %s: decode response: %w", method, path, err)
+	var out T
+	if err := json.Unmarshal(body, &out); err != nil {
+		return zero, fmt.Errorf("github %s %s: decode response: %w", method, path, err)
 	}
-	return nil
+	return out, nil
+}
+
+// getPaginated fetches all pages of a GitHub list endpoint using page=1..maxPages
+// with per_page=100, stopping once a page returns fewer than 100 items.
+func getPaginated[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
+	var all []T
+	for page := 1; page <= maxPages; page++ {
+		q := make(url.Values, len(query)+2)
+		maps.Copy(q, query)
+		q.Set("per_page", strconv.Itoa(pageSize))
+		q.Set("page", strconv.Itoa(page))
+
+		items, err := requestJSON[[]T](ctx, c, http.MethodGet, path, q, nil)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, items...)
+		if len(items) < pageSize {
+			return all, nil
+		}
+	}
+	return nil, fmt.Errorf("github GET %s: pagination exceeded %d pages", path, maxPages)
+}
+
+func hasDotSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 type apiError struct {
@@ -197,10 +247,23 @@ func formatAPIError(method, path string, status int, headers http.Header, body [
 	if json.Unmarshal(body, &parsed) == nil && parsed.Message != "" {
 		msg = fmt.Sprintf("%s: %q", msg, parsed.Message)
 	}
-	lowerMsg := strings.ToLower(parsed.Message)
-	rateLimited := status == http.StatusTooManyRequests ||
-		(status == http.StatusForbidden &&
-			(headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" ||
-				strings.Contains(lowerMsg, "rate limit") || strings.Contains(lowerMsg, "abuse")))
-	return &apiError{status: status, rateLimited: rateLimited, message: msg}
+	return &apiError{
+		status:      status,
+		rateLimited: isRateLimited(status, headers, parsed.Message),
+		message:     msg,
+	}
+}
+
+func isRateLimited(status int, headers http.Header, message string) bool {
+	if status == http.StatusTooManyRequests {
+		return true
+	}
+	if status != http.StatusForbidden {
+		return false
+	}
+	if headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" {
+		return true
+	}
+	lower := strings.ToLower(message)
+	return strings.Contains(lower, "rate limit") || strings.Contains(lower, "abuse")
 }

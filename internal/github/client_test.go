@@ -2,8 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -85,11 +88,11 @@ func TestClientMakeRequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out struct {
+		out, err := requestJSON[struct {
 			Description string `json:"description"`
-		}
-		if err := c.makeRequest(context.Background(), http.MethodGet, "/repos/"+repo.String(), nil, &out); err != nil || out.Description != "ok" {
-			t.Fatalf("makeRequest = (%+v, %v), want ok", out, err)
+		}](context.Background(), c, http.MethodGet, "/repos/"+repo.String(), nil, nil)
+		if err != nil || out.Description != "ok" {
+			t.Fatalf("requestJSON = (%+v, %v), want ok", out, err)
 		}
 	})
 
@@ -105,8 +108,7 @@ func TestClientMakeRequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out map[string]any
-		err = c.makeRequest(context.Background(), http.MethodGet, "/repos/"+repo.String(), nil, &out)
+		_, err = c.makeRequest(context.Background(), http.MethodGet, "/repos/"+repo.String(), nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "redirected (301)") {
 			t.Fatalf("got %v, want 301 redirect error", err)
 		}
@@ -141,20 +143,19 @@ func TestClientMakeRequest(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var out map[string]any
-		if err := c.makeRequest(context.Background(), http.MethodGet, "/big", nil, &out); err == nil || !strings.Contains(err.Error(), "exceeded") {
+		if _, err := c.makeRequest(context.Background(), http.MethodGet, "/big", nil, nil); err == nil || !strings.Contains(err.Error(), "exceeded") {
 			t.Fatalf("/big got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), http.MethodGet, "/big-err", nil, &out); err == nil || !strings.Contains(err.Error(), "502 Bad Gateway") {
+		if _, err := c.makeRequest(context.Background(), http.MethodGet, "/big-err", nil, nil); err == nil || !strings.Contains(err.Error(), "502 Bad Gateway") {
 			t.Fatalf("/big-err got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), http.MethodGet, "/null", nil, &out); err == nil || !strings.Contains(err.Error(), "unexpected null") {
+		if _, err := requestJSON[map[string]any](context.Background(), c, http.MethodGet, "/null", nil, nil); err == nil || !strings.Contains(err.Error(), "unexpected null") {
 			t.Fatalf("/null got %v", err)
 		}
-		if err := c.makeRequest(context.Background(), http.MethodGet, "/badjson", nil, &out); err == nil || !strings.Contains(err.Error(), "decode response") {
+		if _, err := requestJSON[map[string]any](context.Background(), c, http.MethodGet, "/badjson", nil, nil); err == nil || !strings.Contains(err.Error(), "decode response") {
 			t.Fatalf("/badjson got %v", err)
 		}
-		err = c.makeRequest(context.Background(), http.MethodGet, "/forbidden", nil, &out)
+		_, err = c.makeRequest(context.Background(), http.MethodGet, "/forbidden", nil, nil)
 		if err == nil || !strings.Contains(err.Error(), "403 Forbidden") ||
 			!strings.Contains(err.Error(), `"bad \x1b[31m\u200f"`) {
 			t.Fatalf("/forbidden got %v", err)
@@ -162,11 +163,111 @@ func TestClientMakeRequest(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := c.makeRequest(ctx, http.MethodGet, "/forbidden", nil, &out); err == nil {
+		if _, err := c.makeRequest(ctx, http.MethodGet, "/forbidden", nil, nil); err == nil {
 			t.Fatal("expected error for cancelled context")
 		}
-		if err := c.makeRequest(context.Background(), http.MethodPatch, "/badbody", make(chan int), nil); err == nil {
+		if _, err := c.makeRequest(context.Background(), http.MethodPatch, "/badbody", nil, make(chan int)); err == nil {
 			t.Fatal("expected encode error for unmarshalable body")
+		}
+	})
+
+	t.Run("handles 204 No Content, escaped paths, and blocks dot-segment traversal", func(t *testing.T) {
+		t.Parallel()
+		var gotEscapedPath string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotEscapedPath = r.URL.EscapedPath()
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/repos/" + repo.String() + "/labels/" + url.PathEscape("bug/fix ?#")
+		body, err := c.makeRequest(context.Background(), http.MethodDelete, path, nil, nil)
+		if err != nil || len(body) != 0 {
+			t.Fatalf("DELETE failed: body=%q err=%v", body, err)
+		}
+		if gotEscapedPath != "/repos/kurtisvg/github-iac/labels/bug%2Ffix%20%3F%23" {
+			t.Errorf("EscapedPath = %q", gotEscapedPath)
+		}
+
+		for _, traversal := range []string{"/repos/kurtisvg/github-iac/labels/..", "/repos/kurtisvg/github-iac/labels/."} {
+			if _, err := c.makeRequest(context.Background(), http.MethodDelete, traversal, nil, nil); err == nil ||
+				!strings.Contains(err.Error(), "disallowed segments") {
+				t.Errorf("traversal %q got %v, want disallowed segments error", traversal, err)
+			}
+		}
+	})
+}
+
+func TestClientPagination(t *testing.T) {
+	t.Parallel()
+
+	repo := Repo{Owner: "kurtisvg", Name: "github-iac"}
+	type item struct {
+		Name string `json:"name"`
+	}
+
+	fullPage := make([]item, pageSize)
+	for i := range fullPage {
+		fullPage[i] = item{Name: fmt.Sprintf("item-%d", i)}
+	}
+
+	t.Run("fetches pages until a partial page and preserves extra query params", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("per_page") != "100" || r.URL.Query().Get("filter") != "all" {
+				t.Errorf("unexpected query: %s", r.URL.RawQuery)
+			}
+			switch r.URL.Query().Get("page") {
+			case "1":
+				_ = json.NewEncoder(w).Encode(fullPage)
+			case "2":
+				_ = json.NewEncoder(w).Encode([]item{{Name: "last"}})
+			default:
+				t.Errorf("unexpected page: %s", r.URL.Query().Get("page"))
+			}
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := getPaginated[item](context.Background(), c, "/items", url.Values{"filter": {"all"}})
+		if err != nil || len(got) != pageSize+1 || got[pageSize].Name != "last" {
+			t.Fatalf("getPaginated len=%d err=%v, want %d", len(got), err, pageSize+1)
+		}
+	})
+
+	t.Run("rejects invalid JSON, excessive pages, and dot-segment paths", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/badjson" {
+				_, _ = w.Write([]byte("{bad"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(fullPage)
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := getPaginated[item](context.Background(), c, "/badjson", nil); err == nil ||
+			!strings.Contains(err.Error(), "decode response") {
+			t.Fatalf("badjson got %v", err)
+		}
+		if _, err := getPaginated[item](context.Background(), c, "/infinite", nil); err == nil ||
+			!strings.Contains(err.Error(), "exceeded 50 pages") {
+			t.Fatalf("infinite got %v, want maxPages error", err)
+		}
+		if _, err := getPaginated[item](context.Background(), c, "/items/..", nil); err == nil ||
+			!strings.Contains(err.Error(), "disallowed segments") {
+			t.Fatalf("dot path got %v", err)
 		}
 	})
 }
