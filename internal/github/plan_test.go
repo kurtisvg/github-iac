@@ -135,6 +135,43 @@ func TestClientPlan(t *testing.T) {
 		})
 	}
 
+	t.Run("plans homepage and redacts URL credentials", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"homepage":"https://user:secret@example.com"}`))
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hp := config.Homepage("https://example.com")
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Homepage: &hp},
+		})
+		if err != nil {
+			t.Fatalf("Plan failed: %v", err)
+		}
+		if len(cs.Changes) != 1 ||
+			cs.Changes[0].String() != `~ repository.homepage: "https://redacted@example.com" -> "https://example.com"` {
+			t.Fatalf("changes = %v", cs.Changes)
+		}
+		if strings.Contains(cs.Changes[0].String(), "secret") {
+			t.Fatalf("diff leaked homepage credentials: %s", cs.Changes[0])
+		}
+
+		for _, opaque := range []string{"https://[::1", "https:user:secret@example.com", "user:secret@example.com", "token@example.com"} {
+			if got := redactURL(opaque); got != "<invalid-url>" {
+				t.Errorf("redactURL(%q) = %q, want <invalid-url>", opaque, got)
+			}
+		}
+		if redactURL("") != "" || redactURL("https://example.com") != "https://example.com" {
+			t.Fatalf("unexpected redactURL output")
+		}
+	})
+
 	t.Run("change kind zero value and string", func(t *testing.T) {
 		t.Parallel()
 		var zero ChangeKind

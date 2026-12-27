@@ -132,8 +132,67 @@ func TestClientApply(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Apply(context.Background(), cs); err == nil || !strings.Contains(err.Error(), "does not match desired") {
+		if err := c.Apply(context.Background(), cs); err == nil || !strings.Contains(err.Error(), "still differ") {
 			t.Fatalf("got %v, want mismatch error", err)
+		}
+	})
+
+	t.Run("applies homepage update/clear and verifies redacted mismatch", func(t *testing.T) {
+		t.Parallel()
+		var gotBody map[string]any
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"description":"old","homepage":"https://old.example"}`))
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			gotBody = nil
+			_ = json.Unmarshal(raw, &gotBody)
+			if gotBody["homepage"] == "https://bad.example" {
+				_, _ = w.Write([]byte(`{"homepage":"https://u:pw@other.example"}`))
+				return
+			}
+			_, _ = w.Write(raw)
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		desc := config.Description("new")
+		hp := config.Homepage("https://example.com")
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Description: &desc, Homepage: &hp},
+		})
+		if err != nil || c.Apply(context.Background(), cs) != nil {
+			t.Fatalf("combined Apply failed: %v", err)
+		}
+		if len(gotBody) != 2 || gotBody["description"] != "new" || gotBody["homepage"] != "https://example.com" {
+			t.Fatalf("PATCH body = %v", gotBody)
+		}
+
+		clearHP := config.Homepage("")
+		clearCS, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Homepage: &clearHP},
+		})
+		if err != nil || c.Apply(context.Background(), clearCS) != nil || len(gotBody) != 1 || gotBody["homepage"] != "" {
+			t.Fatalf("clear homepage err=%v body=%v", err, gotBody)
+		}
+
+		badHP := config.Homepage("https://bad.example")
+		hpCS, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Homepage: &badHP},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = c.Apply(context.Background(), hpCS)
+		if err == nil || !strings.Contains(err.Error(), "https://redacted@other.example") || strings.Contains(err.Error(), "u:pw") {
+			t.Fatalf("got %v, want redacted homepage mismatch", err)
 		}
 	})
 

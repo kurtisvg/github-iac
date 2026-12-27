@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/kurtisvg/github-iac/internal/config"
 )
@@ -45,7 +46,8 @@ type ChangeSet struct {
 	Repo    Repo
 	Changes []Change
 
-	repoPatch *repoSettings
+	repoPatch   *repoPatch
+	desiredRepo *config.RepositoryConfig
 }
 
 // Empty reports whether no changes are planned.
@@ -53,39 +55,100 @@ func (cs ChangeSet) Empty() bool {
 	return len(cs.Changes) == 0
 }
 
-// repoSettings is the GitHub REST wire representation of managed repository
-// settings. Destructive or visibility fields (private, visibility, archived)
-// are intentionally absent.
-type repoSettings struct {
+// repoPatch contains only PATCH-writable managed repository settings.
+// Destructive or visibility fields (private, visibility, archived) are absent.
+type repoPatch struct {
 	Description *string `json:"description,omitempty"`
+	Homepage    *string `json:"homepage,omitempty"`
+}
+
+type repoResponse struct {
+	repoPatch
 }
 
 // Plan fetches live GitHub settings for managed sections in cfg and returns
 // the differences without making any write requests.
 func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error) {
 	cs := ChangeSet{Repo: c.repo}
-	if cfg.Repository == nil || cfg.Repository.Description == nil {
+	if !hasRepoSettings(cfg.Repository) {
 		return cs, nil
 	}
 
-	var live repoSettings
-	if err := c.makeRequest(ctx, http.MethodGet, "/repos/"+c.repo.String(), nil, &live); err != nil {
+	path := "/repos/" + c.repo.String()
+	var live repoResponse
+	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &live); err != nil {
 		return ChangeSet{}, err
 	}
 
-	var current string
-	if live.Description != nil {
-		current = *live.Description
-	}
-	desired := string(*cfg.Repository.Description)
-	if current != desired {
-		cs.Changes = append(cs.Changes, Change{
-			Resource: "repository",
-			Name:     "description",
-			Kind:     ChangeUpdate,
-			Summary:  fmt.Sprintf("%q -> %q", current, desired),
-		})
-		cs.repoPatch = &repoSettings{Description: &desired}
+	changes, patch := diffRepo(live, cfg.Repository)
+	cs.Changes = append(cs.Changes, changes...)
+	if patch != (repoPatch{}) {
+		cs.repoPatch = &patch
+		desired := *cfg.Repository
+		cs.desiredRepo = &desired
 	}
 	return cs, nil
+}
+
+// diffRepo compares live GitHub repository settings against desired config and
+// returns the remaining changes along with the minimal PATCH payload.
+func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, repoPatch) {
+	var changes []Change
+	var patch repoPatch
+
+	if d := desired.Description; d != nil {
+		want := string(*d)
+		if ch, changed := stringChange("description", derefString(live.Description), want); changed {
+			changes = append(changes, ch)
+			patch.Description = &want
+		}
+	}
+	if h := desired.Homepage; h != nil {
+		want := string(*h)
+		if ch, changed := stringChange("homepage", redactURL(derefString(live.Homepage)), want); changed {
+			changes = append(changes, ch)
+			patch.Homepage = &want
+		}
+	}
+	return changes, patch
+}
+
+func hasRepoSettings(r *config.RepositoryConfig) bool {
+	return r != nil && (r.Description != nil || r.Homepage != nil)
+}
+
+func stringChange(name, current, desired string) (Change, bool) {
+	if current == desired {
+		return Change{}, false
+	}
+	return Change{
+		Resource: "repository",
+		Name:     name,
+		Kind:     ChangeUpdate,
+		Summary:  fmt.Sprintf("%q -> %q", current, desired),
+	}, true
+}
+
+func derefString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// redactURL masks embedded credentials and invalid/non-HTTP live URLs before
+// printing them in diffs or errors.
+func redactURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "<invalid-url>"
+	}
+	if u.User != nil {
+		u.User = url.User("redacted")
+		return u.String()
+	}
+	return raw
 }
