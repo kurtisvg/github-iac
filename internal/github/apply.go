@@ -14,7 +14,7 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 	if cs.Repo != c.repo {
 		return fmt.Errorf("changeset targets %q, but client is bound to %s", cs.Repo, c.repo)
 	}
-	if cs.Empty() != (cs.repoPatch == nil && cs.topicsPatch == nil && cs.actionsPatch == nil) {
+	if cs.Empty() != (cs.repoPatch == nil && cs.topicsPatch == nil && cs.actionsPatch == nil && len(cs.labelOps) == 0) {
 		return errors.New("changeset is inconsistent; create it with Plan")
 	}
 	if cs.Empty() {
