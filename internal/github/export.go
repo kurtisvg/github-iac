@@ -44,7 +44,42 @@ func (c *Client) Export(ctx context.Context) (config.Config, error) {
 			Projects: toConfigBool(live.HasProjects),
 		}
 	}
+	pr, err := exportPullRequests(c.repo, live)
+	if err != nil {
+		return config.Config{}, err
+	}
+	repoCfg.PullRequests = pr
 	return config.Config{Version: 1, Repository: repoCfg}, nil
+}
+
+func exportPullRequests(repo Repo, live repoResponse) (*config.PullRequestsConfig, error) {
+	pr := &config.PullRequestsConfig{
+		RebaseMerge:         toConfigBool(live.AllowRebaseMerge),
+		SuggestUpdate:       toConfigBool(live.AllowUpdateBranch),
+		AllowAutoMerge:      toConfigBool(live.AllowAutoMerge),
+		DeleteBranchOnMerge: toConfigBool(live.DeleteBranchOnMerge),
+	}
+	if live.AllowMergeCommit != nil {
+		mc, err := liveMergeCommit(live)
+		if err != nil {
+			return nil, fmt.Errorf("export %s: repository.pull_requests.merge_commit: %w", repo, err)
+		}
+		pr.MergeCommit = &mc
+	}
+	if live.AllowSquashMerge != nil {
+		sm, err := liveSquashMerge(live)
+		if err != nil {
+			return nil, fmt.Errorf("export %s: repository.pull_requests.squash_merge: %w", repo, err)
+		}
+		pr.SquashMerge = &sm
+	}
+	if *pr == (config.PullRequestsConfig{}) {
+		return nil, nil
+	}
+	if err := pr.Validate(); err != nil {
+		return nil, fmt.Errorf("export %s: repository.pull_requests: %w", repo, err)
+	}
+	return pr, nil
 }
 
 func toConfigBool(v *bool) *config.Bool {

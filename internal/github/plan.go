@@ -61,11 +61,21 @@ func (cs ChangeSet) Empty() bool {
 // repoPatch contains only PATCH-writable managed repository settings.
 // Destructive or visibility fields (private, visibility, archived) are absent.
 type repoPatch struct {
-	Description *string `json:"description,omitempty"`
-	Homepage    *string `json:"homepage,omitempty"`
-	HasIssues   *bool   `json:"has_issues,omitempty"`
-	HasWiki     *bool   `json:"has_wiki,omitempty"`
-	HasProjects *bool   `json:"has_projects,omitempty"`
+	Description              *string `json:"description,omitempty"`
+	Homepage                 *string `json:"homepage,omitempty"`
+	HasIssues                *bool   `json:"has_issues,omitempty"`
+	HasWiki                  *bool   `json:"has_wiki,omitempty"`
+	HasProjects              *bool   `json:"has_projects,omitempty"`
+	AllowMergeCommit         *bool   `json:"allow_merge_commit,omitempty"`
+	MergeCommitTitle         *string `json:"merge_commit_title,omitempty"`
+	MergeCommitMessage       *string `json:"merge_commit_message,omitempty"`
+	AllowSquashMerge         *bool   `json:"allow_squash_merge,omitempty"`
+	SquashMergeCommitTitle   *string `json:"squash_merge_commit_title,omitempty"`
+	SquashMergeCommitMessage *string `json:"squash_merge_commit_message,omitempty"`
+	AllowRebaseMerge         *bool   `json:"allow_rebase_merge,omitempty"`
+	AllowUpdateBranch        *bool   `json:"allow_update_branch,omitempty"`
+	AllowAutoMerge           *bool   `json:"allow_auto_merge,omitempty"`
+	DeleteBranchOnMerge      *bool   `json:"delete_branch_on_merge,omitempty"`
 }
 
 type repoResponse struct {
@@ -91,12 +101,13 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 		return ChangeSet{}, err
 	}
 
-	changes, patch, err := diffRepo(live, cfg.Repository)
+	changes, err := diffRepo(live, cfg.Repository)
 	if err != nil {
 		return ChangeSet{}, fmt.Errorf("github GET %s: %w", path, err)
 	}
 	cs.Changes = append(cs.Changes, changes...)
-	if patch != (repoPatch{}) {
+	if len(changes) > 0 {
+		patch := toRepoPatch(cfg.Repository)
 		cs.repoPatch = &patch
 		desired := *cfg.Repository
 		cs.desiredRepo = &desired
@@ -115,48 +126,78 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 }
 
 // diffRepo compares live GitHub repository settings against desired config and
-// returns the remaining changes along with the minimal PATCH payload.
-func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, repoPatch, error) {
+// returns any remaining differences.
+func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, error) {
 	var changes []Change
-	var patch repoPatch
 
 	if d := desired.Description; d != nil {
-		want := string(*d)
-		if ch, changed := stringChange("description", derefString(live.Description), want); changed {
+		if ch, changed := stringChange("description", derefString(live.Description), string(*d)); changed {
 			changes = append(changes, ch)
-			patch.Description = &want
 		}
 	}
 	if h := desired.Homepage; h != nil {
-		want := string(*h)
-		if ch, changed := stringChange("homepage", redactURL(derefString(live.Homepage)), want); changed {
+		if ch, changed := stringChange("homepage", redactURL(derefString(live.Homepage)), string(*h)); changed {
 			changes = append(changes, ch)
-			patch.Homepage = &want
 		}
 	}
 	if f := desired.Features; f != nil {
-		checks := []struct {
+		for _, chk := range []struct {
 			name, apiField string
 			live           *bool
 			want           *config.Bool
-			dst            **bool
 		}{
-			{"features.issues", "has_issues", live.HasIssues, f.Issues, &patch.HasIssues},
-			{"features.wiki", "has_wiki", live.HasWiki, f.Wiki, &patch.HasWiki},
-			{"features.projects", "has_projects", live.HasProjects, f.Projects, &patch.HasProjects},
-		}
-		for _, chk := range checks {
-			ch, val, err := boolChange(chk.name, chk.apiField, chk.live, chk.want)
+			{"features.issues", "has_issues", live.HasIssues, f.Issues},
+			{"features.wiki", "has_wiki", live.HasWiki, f.Wiki},
+			{"features.projects", "has_projects", live.HasProjects, f.Projects},
+		} {
+			ch, changed, err := boolChange(chk.name, chk.apiField, chk.live, chk.want)
 			if err != nil {
-				return nil, repoPatch{}, err
+				return nil, err
 			}
-			if val != nil {
+			if changed {
 				changes = append(changes, ch)
-				*chk.dst = val
 			}
 		}
 	}
-	return changes, patch, nil
+	if pr := desired.PullRequests; pr != nil {
+		prChanges, err := diffPullRequests(live, pr)
+		if err != nil {
+			return nil, err
+		}
+		changes = append(changes, prChanges...)
+	}
+	return changes, nil
+}
+
+// toRepoPatch converts all managed fields in desired into a PATCH payload,
+// leaving unmanaged (nil) fields omitted.
+func toRepoPatch(desired *config.RepositoryConfig) repoPatch {
+	var patch repoPatch
+	if desired.Description != nil {
+		v := string(*desired.Description)
+		patch.Description = &v
+	}
+	if desired.Homepage != nil {
+		v := string(*desired.Homepage)
+		patch.Homepage = &v
+	}
+	if f := desired.Features; f != nil {
+		patch.HasIssues = toBoolPtr(f.Issues)
+		patch.HasWiki = toBoolPtr(f.Wiki)
+		patch.HasProjects = toBoolPtr(f.Projects)
+	}
+	if pr := desired.PullRequests; pr != nil {
+		applyPullRequestsPatch(&patch, pr)
+	}
+	return patch
+}
+
+func toBoolPtr(b *config.Bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := bool(*b)
+	return &v
 }
 
 func hasRepoSettings(r *config.RepositoryConfig) bool {
@@ -166,8 +207,13 @@ func hasRepoSettings(r *config.RepositoryConfig) bool {
 	if r.Description != nil || r.Homepage != nil || r.Topics != nil {
 		return true
 	}
-	return r.Features != nil &&
-		(r.Features.Issues != nil || r.Features.Wiki != nil || r.Features.Projects != nil)
+	if r.Features != nil &&
+		(r.Features.Issues != nil || r.Features.Wiki != nil || r.Features.Projects != nil) {
+		return true
+	}
+	pr := r.PullRequests
+	return pr != nil && (pr.MergeCommit != nil || pr.SquashMerge != nil || pr.RebaseMerge != nil ||
+		pr.SuggestUpdate != nil || pr.AllowAutoMerge != nil || pr.DeleteBranchOnMerge != nil)
 }
 
 func diffTopics(live []string, desired config.Topics) (Change, *[]string, error) {
@@ -208,23 +254,23 @@ func stringChange(name, current, desired string) (Change, bool) {
 	}, true
 }
 
-func boolChange(name, apiField string, live *bool, desired *config.Bool) (Change, *bool, error) {
+func boolChange(name, apiField string, live *bool, desired *config.Bool) (Change, bool, error) {
 	if desired == nil {
-		return Change{}, nil, nil
+		return Change{}, false, nil
 	}
 	if live == nil {
-		return Change{}, nil, fmt.Errorf("response omitted %s", apiField)
+		return Change{}, false, fmt.Errorf("response omitted %s", apiField)
 	}
 	want := bool(*desired)
 	if *live == want {
-		return Change{}, nil, nil
+		return Change{}, false, nil
 	}
 	return Change{
 		Resource: "repository",
 		Name:     name,
 		Kind:     ChangeUpdate,
 		Summary:  fmt.Sprintf("%t -> %t", *live, want),
-	}, &want, nil
+	}, true, nil
 }
 
 func derefString(s *string) string {

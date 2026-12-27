@@ -27,7 +27,7 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 		if err := c.makeRequest(ctx, http.MethodPatch, path, cs.repoPatch, &updated); err != nil {
 			return err
 		}
-		remaining, _, err := diffRepo(updated, cs.desiredRepo)
+		remaining, err := diffRepo(updated, cs.desiredRepo)
 		if err != nil {
 			return fmt.Errorf("github PATCH %s: %w", path, err)
 		}
