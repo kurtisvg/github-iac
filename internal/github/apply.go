@@ -26,7 +26,11 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 		return err
 	}
 
-	if remaining, _ := diffRepo(updated, cs.desiredRepo); len(remaining) > 0 {
+	remaining, _, err := diffRepo(updated, cs.desiredRepo)
+	if err != nil {
+		return fmt.Errorf("github PATCH %s: %w", path, err)
+	}
+	if len(remaining) > 0 {
 		return fmt.Errorf("github PATCH %s: applied settings still differ: %s", path, remaining[0])
 	}
 	return nil

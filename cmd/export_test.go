@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/kurtisvg/github-iac/internal/config"
 	"github.com/kurtisvg/github-iac/internal/github"
 )
 
@@ -20,6 +22,8 @@ func TestExportCommand(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"description": "Decentralized CLI",
 				"homepage":    "https://example.com",
+				"has_issues":  true,
+				"has_wiki":    false,
 			})
 		}))
 		defer srv.Close()
@@ -34,9 +38,23 @@ func TestExportCommand(t *testing.T) {
 		if err := c.Execute(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "version: 1\nrepository:\n  description: Decentralized CLI\n  homepage: https://example.com\n"
-		if stdout.String() != want {
-			t.Errorf("stdout = %q, want %q", stdout.String(), want)
+		desc := config.Description("Decentralized CLI")
+		hp := config.Homepage("https://example.com")
+		issues, wiki := config.Bool(true), config.Bool(false)
+		want := config.Config{
+			Version: 1,
+			Repository: &config.RepositoryConfig{
+				Description: &desc,
+				Homepage:    &hp,
+				Features: &config.FeaturesConfig{
+					Issues: &issues,
+					Wiki:   &wiki,
+				},
+			},
+		}
+		got, err := config.Parse(".github/config.yaml", stdout.Bytes())
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("parsed stdout = (%+v, %v), want %+v\nraw:\n%s", got, err, want, stdout.String())
 		}
 		if stderr.Len() != 0 {
 			t.Errorf("stderr = %q, want empty", stderr.String())

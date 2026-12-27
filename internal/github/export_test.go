@@ -22,8 +22,8 @@ func TestClientExport(t *testing.T) {
 		wantHomepage string
 	}{
 		{
-			name:         "exports description and homepage",
-			liveJSON:     `{"description":"Decentralized CLI","homepage":"https://example.com"}`,
+			name:         "exports description, homepage, and features",
+			liveJSON:     `{"description":"Decentralized CLI","homepage":"https://example.com","has_issues":true,"has_wiki":false,"has_projects":true}`,
 			wantDesc:     "Decentralized CLI",
 			wantHomepage: "https://example.com",
 		},
@@ -64,6 +64,12 @@ func TestClientExport(t *testing.T) {
 				cfg.Repository.Description == nil || string(*cfg.Repository.Description) != tc.wantDesc ||
 				cfg.Repository.Homepage == nil || string(*cfg.Repository.Homepage) != tc.wantHomepage {
 				t.Fatalf("Export = %+v, want desc=%q homepage=%q", cfg, tc.wantDesc, tc.wantHomepage)
+			}
+			if tc.name == "exports description, homepage, and features" {
+				f := cfg.Repository.Features
+				if f == nil || f.Issues == nil || !*f.Issues || f.Wiki == nil || *f.Wiki || f.Projects == nil || !*f.Projects {
+					t.Fatalf("exported features = %+v, want issues=true wiki=false projects=true", f)
+				}
 			}
 
 			// Round-trip invariant: Marshal -> Parse -> Plan must produce zero changes.

@@ -21,8 +21,16 @@ var asciiPattern = regexp.MustCompile(`^[\x21-\x7e]+$`)
 
 // RepositoryConfig holds managed repository settings.
 type RepositoryConfig struct {
-	Description *Description `yaml:"description,omitempty"`
-	Homepage    *Homepage    `yaml:"homepage,omitempty"`
+	Description *Description    `yaml:"description,omitempty"`
+	Homepage    *Homepage       `yaml:"homepage,omitempty"`
+	Features    *FeaturesConfig `yaml:"features,omitempty"`
+}
+
+// FeaturesConfig holds GitHub repository feature toggles.
+type FeaturesConfig struct {
+	Issues   *Bool `yaml:"issues,omitempty"`
+	Wiki     *Bool `yaml:"wiki,omitempty"`
+	Projects *Bool `yaml:"projects,omitempty"`
 }
 
 // Description is a validated GitHub repository description.
