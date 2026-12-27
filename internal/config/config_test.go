@@ -50,13 +50,21 @@ func TestParseValid(t *testing.T) {
 			t.Fatalf("got (%+v, %v)", cfg, err)
 		}
 
-		cleared, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: \"\"\n"))
-		if err != nil || cleared.Repository == nil || *cleared.Repository.Homepage != "" {
-			t.Fatalf("empty homepage got (%+v, %v)", cleared, err)
+		cleared, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: \"\"\n  topics: [Go, cli-]\n"))
+		if err != nil || cleared.Repository == nil || *cleared.Repository.Homepage != "" ||
+			cleared.Repository.Topics == nil || len(*cleared.Repository.Topics) != 2 ||
+			(*cleared.Repository.Topics)[0] != "go" || (*cleared.Repository.Topics)[1] != "cli-" {
+			t.Fatalf("empty homepage/topics got (%+v, %v)", cleared, err)
 		}
 
-		unmanaged, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: null\n  features:\n    wiki: null\n"))
+		emptyTopics, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  topics: []\n"))
+		if err != nil || emptyTopics.Repository == nil || emptyTopics.Repository.Topics == nil || len(*emptyTopics.Repository.Topics) != 0 {
+			t.Fatalf("empty topics got (%+v, %v)", emptyTopics, err)
+		}
+
+		unmanaged, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: null\n  topics: null\n  features:\n    wiki: null\n"))
 		if err != nil || unmanaged.Repository == nil || unmanaged.Repository.Homepage != nil ||
+			unmanaged.Repository.Topics != nil ||
 			unmanaged.Repository.Features == nil || unmanaged.Repository.Features.Wiki != nil {
 			t.Fatalf("null fields got (%+v, %v), want nil (unmanaged)", unmanaged, err)
 		}
@@ -95,6 +103,13 @@ func TestParseInvalid(t *testing.T) {
 		{"homepage too long", "version: 1\nrepository:\n  homepage: https://example.com/" + strings.Repeat("a", 250) + "\n", "", "at most 256", 3},
 		{"feature quoted yes rejected", "version: 1\nrepository:\n  features:\n    wiki: \"yes\"\n", "", "must be a boolean", 4},
 		{"feature non-bool", "version: 1\nrepository:\n  features:\n    wiki: 123\n", "", "must be a boolean", 4},
+		{"topics null item", "version: 1\nrepository:\n  topics: [go, null]\n", "", "topic must be a string", 3},
+		{"topics non-list", "version: 1\nrepository:\n  topics: go\n", "", "must be a list", 3},
+		{"topics non-string", "version: 1\nrepository:\n  topics: [123]\n", "", "must be a string", 3},
+		{"topics invalid chars", "version: 1\nrepository:\n  topics: [bad_topic]\n", "", "invalid topic", 3},
+		{"topics non-ascii kelvin", "version: 1\nrepository:\n  topics: [\"\\u212a8s\"]\n", "", "invalid topic", 3},
+		{"topics duplicate case-insensitive", "version: 1\nrepository:\n  topics: [Go, go]\n", "", "duplicate topic", 3},
+		{"topics >20", "version: 1\nrepository:\n  topics: [a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u]\n", "", "at most 20", 3},
 	}
 
 	for _, tc := range tests {

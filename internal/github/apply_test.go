@@ -257,6 +257,89 @@ func TestClientApply(t *testing.T) {
 		}
 	})
 
+	t.Run("applies homepage and topics separately, clears topics, and fails closed", func(t *testing.T) {
+		t.Parallel()
+		var gotPatch map[string]any
+		var gotPutRaw string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac":
+				_, _ = w.Write([]byte(`{"homepage":"","topics":["go"]}`))
+			case r.Method == http.MethodPatch && r.URL.Path == "/repos/kurtisvg/github-iac":
+				raw, _ := io.ReadAll(r.Body)
+				gotPatch = nil
+				_ = json.Unmarshal(raw, &gotPatch)
+				_, _ = w.Write([]byte(`{"homepage":"https://example.com"}`))
+			case r.Method == http.MethodPut && r.URL.Path == "/repos/kurtisvg/github-iac/topics":
+				raw, _ := io.ReadAll(r.Body)
+				gotPutRaw = string(raw)
+				switch gotPutRaw {
+				case `{"names":["bad"]}`:
+					_, _ = w.Write([]byte(`{"names":["other"]}`))
+				case `{"names":["omit"]}`:
+					_, _ = w.Write([]byte(`{}`))
+				case `{"names":["fail"]}`:
+					w.WriteHeader(http.StatusForbidden)
+				default:
+					_, _ = w.Write(raw)
+				}
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		hp := config.Homepage("https://example.com")
+		topics := config.Topics{"iac", "go"}
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Homepage: &hp, Topics: &topics},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Apply(context.Background(), cs); err != nil {
+			t.Fatalf("combined Apply failed: %v", err)
+		}
+		if len(gotPatch) != 1 || gotPatch["homepage"] != "https://example.com" || gotPutRaw != `{"names":["go","iac"]}` {
+			t.Fatalf("patch=%v put=%s", gotPatch, gotPutRaw)
+		}
+
+		clearTopics := config.Topics{}
+		clearCS, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Topics: &clearTopics},
+		})
+		if err != nil || c.Apply(context.Background(), clearCS) != nil || gotPutRaw != `{"names":[]}` {
+			t.Fatalf("clear topics err=%v put=%s", err, gotPutRaw)
+		}
+
+		for _, tc := range []struct {
+			topic      config.Topic
+			wantSubstr string
+		}{
+			{"bad", "do not match desired"},
+			{"omit", "omitted names"},
+			{"fail", "403 Forbidden"},
+		} {
+			ts := config.Topics{tc.topic}
+			fcs, err := c.Plan(context.Background(), config.Config{
+				Version:    1,
+				Repository: &config.RepositoryConfig{Topics: &ts},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Apply(context.Background(), fcs); err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("topic=%s got %v, want %q", tc.topic, err, tc.wantSubstr)
+			}
+		}
+	})
+
 	t.Run("refuses redirects on PATCH without following", func(t *testing.T) {
 		t.Parallel()
 		var movedHit atomic.Bool

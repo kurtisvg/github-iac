@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
@@ -13,16 +15,21 @@ import (
 const (
 	maxDescriptionLength = 350
 	maxHomepageLength    = 256
+	maxTopics            = 20
 )
 
 // url.Parse allows spaces in hosts, bidi controls, and non-ASCII lookalikes;
 // asciiPattern restricts homepage URLs to printable non-space ASCII.
-var asciiPattern = regexp.MustCompile(`^[\x21-\x7e]+$`)
+var (
+	asciiPattern = regexp.MustCompile(`^[\x21-\x7e]+$`)
+	topicPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,49}$`)
+)
 
 // RepositoryConfig holds managed repository settings.
 type RepositoryConfig struct {
 	Description *Description    `yaml:"description,omitempty"`
 	Homepage    *Homepage       `yaml:"homepage,omitempty"`
+	Topics      *Topics         `yaml:"topics,omitempty"`
 	Features    *FeaturesConfig `yaml:"features,omitempty"`
 }
 
@@ -95,5 +102,84 @@ func (h *Homepage) UnmarshalYAML(n *yaml.Node) error {
 		return err
 	}
 	*h = hp
+	return nil
+}
+
+// Topic is a validated, normalized lowercase GitHub repository topic.
+type Topic string
+
+// ParseTopic normalizes and validates a single GitHub repository topic.
+func ParseTopic(raw string) (Topic, error) {
+	for i := range len(raw) {
+		if raw[i] > unicode.MaxASCII {
+			return "", fmt.Errorf("invalid topic %q: must be 1-50 lowercase ASCII letters, digits, or hyphens", raw)
+		}
+	}
+	s := strings.ToLower(raw)
+	if !topicPattern.MatchString(s) {
+		return "", fmt.Errorf("invalid topic %q: must be 1-50 lowercase ASCII letters, digits, or hyphens", raw)
+	}
+	return Topic(s), nil
+}
+
+// UnmarshalYAML validates a single YAML topic scalar.
+func (t *Topic) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
+		return errors.New("topic must be a string")
+	}
+	topic, err := ParseTopic(n.Value)
+	if err != nil {
+		return err
+	}
+	*t = topic
+	return nil
+}
+
+// Topics is a validated list of up to 20 unique lowercase repository topics.
+type Topics []Topic
+
+// ParseTopics normalizes and validates a slice of GitHub repository topics.
+func ParseTopics(raw []string) (Topics, error) {
+	if len(raw) > maxTopics {
+		return nil, fmt.Errorf("topics must have at most %d entries", maxTopics)
+	}
+	out := make(Topics, 0, len(raw))
+	seen := make(map[Topic]bool, len(raw))
+	for _, s := range raw {
+		t, err := ParseTopic(s)
+		if err != nil {
+			return nil, err
+		}
+		if seen[t] {
+			return nil, fmt.Errorf("duplicate topic %q", t)
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// UnmarshalYAML enforces the topic list type, non-null items, count, and uniqueness.
+func (ts *Topics) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return errors.New("topics must be a list of strings")
+	}
+	raw := make([]string, 0, len(n.Content))
+	for _, item := range n.Content {
+		// go-yaml skips UnmarshalYAML on null list items, leaving an empty "".
+		if item.ShortTag() == "!!null" {
+			return errors.New("topic must be a string")
+		}
+		var t Topic
+		if err := item.Load(&t); err != nil {
+			return err
+		}
+		raw = append(raw, string(t))
+	}
+	parsed, err := ParseTopics(raw)
+	if err != nil {
+		return err
+	}
+	*ts = parsed
 	return nil
 }

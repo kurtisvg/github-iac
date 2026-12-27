@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/kurtisvg/github-iac/internal/config"
 )
@@ -48,6 +50,7 @@ type ChangeSet struct {
 
 	repoPatch   *repoPatch
 	desiredRepo *config.RepositoryConfig
+	topicsPatch *[]string
 }
 
 // Empty reports whether no changes are planned.
@@ -67,6 +70,11 @@ type repoPatch struct {
 
 type repoResponse struct {
 	repoPatch
+	Topics []string `json:"topics,omitempty"`
+}
+
+type topicsPayload struct {
+	Names []string `json:"names"`
 }
 
 // Plan fetches live GitHub settings for managed sections in cfg and returns
@@ -92,6 +100,16 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 		cs.repoPatch = &patch
 		desired := *cfg.Repository
 		cs.desiredRepo = &desired
+	}
+	if cfg.Repository.Topics != nil {
+		ch, desiredTopics, err := diffTopics(live.Topics, *cfg.Repository.Topics)
+		if err != nil {
+			return ChangeSet{}, fmt.Errorf("github GET %s: %w", path, err)
+		}
+		if desiredTopics != nil {
+			cs.Changes = append(cs.Changes, ch)
+			cs.topicsPatch = desiredTopics
+		}
 	}
 	return cs, nil
 }
@@ -145,11 +163,37 @@ func hasRepoSettings(r *config.RepositoryConfig) bool {
 	if r == nil {
 		return false
 	}
-	if r.Description != nil || r.Homepage != nil {
+	if r.Description != nil || r.Homepage != nil || r.Topics != nil {
 		return true
 	}
 	return r.Features != nil &&
 		(r.Features.Issues != nil || r.Features.Wiki != nil || r.Features.Projects != nil)
+}
+
+func diffTopics(live []string, desired config.Topics) (Change, *[]string, error) {
+	if live == nil {
+		return Change{}, nil, fmt.Errorf("response omitted topics")
+	}
+	liveSet := normalizeTopics(live)
+	desiredSet := normalizeTopics(desired)
+	if slices.Equal(liveSet, desiredSet) {
+		return Change{}, nil, nil
+	}
+	return Change{
+		Resource: "repository",
+		Name:     "topics",
+		Kind:     ChangeUpdate,
+		Summary:  fmt.Sprintf("%q -> %q", liveSet, desiredSet),
+	}, &desiredSet, nil
+}
+
+func normalizeTopics[S ~string](raw []S) []string {
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		out = append(out, strings.ToLower(string(s)))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func stringChange(name, current, desired string) (Change, bool) {

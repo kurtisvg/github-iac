@@ -203,6 +203,52 @@ func TestClientPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("plans topics as normalized sets and fails closed when omitted", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"topics":["cli","go"]}`))
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		same := config.Topics{"go", "cli"}
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Topics: &same},
+		})
+		if err != nil || !cs.Empty() {
+			t.Fatalf("same set got (%+v, %v), want empty", cs, err)
+		}
+
+		updated := config.Topics{"iac", "go"}
+		cs, err = c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Topics: &updated},
+		})
+		if err != nil || len(cs.Changes) != 1 ||
+			cs.Changes[0].String() != `~ repository.topics: ["cli" "go"] -> ["go" "iac"]` {
+			t.Fatalf("updated topics got (%+v, %v)", cs.Changes, err)
+		}
+
+		missingSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer missingSrv.Close()
+		mc, err := New("tok", repo, WithBaseURL(missingSrv.URL), WithHTTPClient(missingSrv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mc.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Topics: &same},
+		}); err == nil || !strings.Contains(err.Error(), "omitted topics") {
+			t.Fatalf("missing topics got %v", err)
+		}
+	})
+
 	t.Run("change kind zero value and string", func(t *testing.T) {
 		t.Parallel()
 		var zero ChangeKind
