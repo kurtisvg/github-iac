@@ -20,14 +20,23 @@ func hasActionsSettings(a *config.ActionsConfig) bool {
 	return a != nil && (a.DefaultWorkflowPermissions != nil || a.AllowCreateAndApprovePRs != nil)
 }
 
+func (c *Client) getWorkflowPermissions(ctx context.Context) (workflowPermissions, error) {
+	return requestJSON[workflowPermissions](ctx, c, http.MethodGet, "/repos/"+c.repo.String()+workflowPermissionsPathSuffix, nil, nil)
+}
+
+func (c *Client) putWorkflowPermissions(ctx context.Context, patch *workflowPermissions) error {
+	_, err := c.makeRequest(ctx, http.MethodPut, "/repos/"+c.repo.String()+workflowPermissionsPathSuffix, nil, patch)
+	return err
+}
+
 func (c *Client) planActions(ctx context.Context, a *config.ActionsConfig, cs *ChangeSet) error {
 	if !hasActionsSettings(a) {
 		return nil
 	}
 
 	path := "/repos/" + c.repo.String() + workflowPermissionsPathSuffix
-	var live workflowPermissions
-	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &live); err != nil {
+	live, err := c.getWorkflowPermissions(ctx)
+	if err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) && !apiErr.rateLimited &&
 			(apiErr.status == http.StatusForbidden || apiErr.status == http.StatusNotFound) {
@@ -104,14 +113,14 @@ func toWorkflowPermissions(desired *config.ActionsConfig) workflowPermissions {
 
 func (c *Client) applyActions(ctx context.Context, patch *workflowPermissions, desired *config.ActionsConfig) error {
 	path := "/repos/" + c.repo.String() + workflowPermissionsPathSuffix
-	if err := c.makeRequest(ctx, http.MethodPut, path, patch, nil); err != nil {
+	if err := c.putWorkflowPermissions(ctx, patch); err != nil {
 		return err
 	}
 
 	// PUT /actions/permissions/workflow returns 204 No Content, so re-fetch and
 	// verify every managed desired field via diffActions.
-	var updated workflowPermissions
-	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &updated); err != nil {
+	updated, err := c.getWorkflowPermissions(ctx)
+	if err != nil {
 		return err
 	}
 	remaining, err := diffActions(updated, desired)
@@ -125,9 +134,8 @@ func (c *Client) applyActions(ctx context.Context, patch *workflowPermissions, d
 }
 
 func (c *Client) exportActions(ctx context.Context) (*config.ActionsConfig, error) {
-	path := "/repos/" + c.repo.String() + workflowPermissionsPathSuffix
-	var live workflowPermissions
-	if err := c.makeRequest(ctx, http.MethodGet, path, nil, &live); err != nil {
+	live, err := c.getWorkflowPermissions(ctx)
+	if err != nil {
 		var apiErr *apiError
 		if errors.As(err, &apiErr) && !apiErr.rateLimited &&
 			(apiErr.status == http.StatusForbidden || apiErr.status == http.StatusNotFound || apiErr.status == http.StatusConflict) {

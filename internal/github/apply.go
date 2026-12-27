@@ -22,9 +22,9 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 	}
 
 	if cs.repoPatch != nil {
-		var updated repoResponse
 		path := "/repos/" + c.repo.String()
-		if err := c.makeRequest(ctx, http.MethodPatch, path, cs.repoPatch, &updated); err != nil {
+		updated, err := c.patchRepo(ctx, cs.repoPatch)
+		if err != nil {
 			return err
 		}
 		remaining, err := diffRepo(updated, cs.desiredRepo)
@@ -37,9 +37,9 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 	}
 
 	if cs.topicsPatch != nil {
-		var updated topicsPayload
 		path := "/repos/" + c.repo.String() + "/topics"
-		if err := c.makeRequest(ctx, http.MethodPut, path, topicsPayload{Names: *cs.topicsPatch}, &updated); err != nil {
+		updated, err := c.putTopics(ctx, *cs.topicsPatch)
+		if err != nil {
 			return err
 		}
 		if updated.Names == nil {
@@ -56,4 +56,12 @@ func (c *Client) Apply(ctx context.Context, cs ChangeSet) error {
 		}
 	}
 	return nil
+}
+
+func (c *Client) patchRepo(ctx context.Context, patch *repoPatch) (repoResponse, error) {
+	return requestJSON[repoResponse](ctx, c, http.MethodPatch, "/repos/"+c.repo.String(), nil, patch)
+}
+
+func (c *Client) putTopics(ctx context.Context, names []string) (topicsPayload, error) {
+	return requestJSON[topicsPayload](ctx, c, http.MethodPut, "/repos/"+c.repo.String()+"/topics", nil, topicsPayload{Names: names})
 }
