@@ -39,11 +39,14 @@ func TestParseValid(t *testing.T) {
 		}
 	})
 
-	t.Run("homepage", func(t *testing.T) {
+	t.Run("homepage and features", func(t *testing.T) {
 		t.Parallel()
-		cfg, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: https://example.com\n"))
+		input := "version: 1\nrepository:\n  homepage: https://example.com\n  features:\n    issues: true\n    wiki: false\n    projects: false\n"
+		cfg, err := Parse(".github/config.yaml", []byte(input))
 		if err != nil || cfg.Repository == nil || cfg.Repository.Homepage == nil ||
-			*cfg.Repository.Homepage != "https://example.com" {
+			*cfg.Repository.Homepage != "https://example.com" || cfg.Repository.Features == nil ||
+			!*cfg.Repository.Features.Issues || *cfg.Repository.Features.Wiki ||
+			*cfg.Repository.Features.Projects {
 			t.Fatalf("got (%+v, %v)", cfg, err)
 		}
 
@@ -52,9 +55,10 @@ func TestParseValid(t *testing.T) {
 			t.Fatalf("empty homepage got (%+v, %v)", cleared, err)
 		}
 
-		unmanaged, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: null\n"))
-		if err != nil || unmanaged.Repository == nil || unmanaged.Repository.Homepage != nil {
-			t.Fatalf("null homepage got (%+v, %v), want nil (unmanaged)", unmanaged, err)
+		unmanaged, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: null\n  features:\n    wiki: null\n"))
+		if err != nil || unmanaged.Repository == nil || unmanaged.Repository.Homepage != nil ||
+			unmanaged.Repository.Features == nil || unmanaged.Repository.Features.Wiki != nil {
+			t.Fatalf("null fields got (%+v, %v), want nil (unmanaged)", unmanaged, err)
 		}
 	})
 }
@@ -89,6 +93,8 @@ func TestParseInvalid(t *testing.T) {
 		{"homepage non-ascii homoglyph", "version: 1\nrepository:\n  homepage: \"https://ex\\u0430mple.com\"\n", "", "printable ascii", 3},
 		{"homepage backslash host", "version: 1\nrepository:\n  homepage: \"https://good.com\\\\evil.com\"\n", "", "http or https", 3},
 		{"homepage too long", "version: 1\nrepository:\n  homepage: https://example.com/" + strings.Repeat("a", 250) + "\n", "", "at most 256", 3},
+		{"feature quoted yes rejected", "version: 1\nrepository:\n  features:\n    wiki: \"yes\"\n", "", "must be a boolean", 4},
+		{"feature non-bool", "version: 1\nrepository:\n  features:\n    wiki: 123\n", "", "must be a boolean", 4},
 	}
 
 	for _, tc := range tests {

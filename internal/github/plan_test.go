@@ -172,6 +172,37 @@ func TestClientPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("plans feature toggles and fails closed when omitted", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"has_issues":true,"has_wiki":true}`))
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues := config.Bool(true)
+		wiki := config.Bool(false)
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Features: &config.FeaturesConfig{Issues: &issues, Wiki: &wiki}},
+		})
+		if err != nil || len(cs.Changes) != 1 || cs.Changes[0].String() != `~ repository.features.wiki: true -> false` {
+			t.Fatalf("changes = (%v, %v)", cs.Changes, err)
+		}
+
+		proj := config.Bool(false)
+		_, err = c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Features: &config.FeaturesConfig{Projects: &proj}},
+		})
+		if err == nil || !strings.Contains(err.Error(), "omitted has_projects") {
+			t.Fatalf("got %v, want missing has_projects error", err)
+		}
+	})
+
 	t.Run("change kind zero value and string", func(t *testing.T) {
 		t.Parallel()
 		var zero ChangeKind

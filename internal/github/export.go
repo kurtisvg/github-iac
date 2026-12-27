@@ -26,11 +26,24 @@ func (c *Client) Export(ctx context.Context) (config.Config, error) {
 		return config.Config{}, fmt.Errorf("export %s: repository.homepage: %w", c.repo, err)
 	}
 
-	return config.Config{
-		Version: 1,
-		Repository: &config.RepositoryConfig{
-			Description: &desc,
-			Homepage:    &homepage,
-		},
-	}, nil
+	repoCfg := &config.RepositoryConfig{
+		Description: &desc,
+		Homepage:    &homepage,
+	}
+	if live.HasIssues != nil || live.HasWiki != nil || live.HasProjects != nil {
+		repoCfg.Features = &config.FeaturesConfig{
+			Issues:   toConfigBool(live.HasIssues),
+			Wiki:     toConfigBool(live.HasWiki),
+			Projects: toConfigBool(live.HasProjects),
+		}
+	}
+	return config.Config{Version: 1, Repository: repoCfg}, nil
+}
+
+func toConfigBool(v *bool) *config.Bool {
+	if v == nil {
+		return nil
+	}
+	b := config.Bool(*v)
+	return &b
 }

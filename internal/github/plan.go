@@ -60,6 +60,9 @@ func (cs ChangeSet) Empty() bool {
 type repoPatch struct {
 	Description *string `json:"description,omitempty"`
 	Homepage    *string `json:"homepage,omitempty"`
+	HasIssues   *bool   `json:"has_issues,omitempty"`
+	HasWiki     *bool   `json:"has_wiki,omitempty"`
+	HasProjects *bool   `json:"has_projects,omitempty"`
 }
 
 type repoResponse struct {
@@ -80,7 +83,10 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 		return ChangeSet{}, err
 	}
 
-	changes, patch := diffRepo(live, cfg.Repository)
+	changes, patch, err := diffRepo(live, cfg.Repository)
+	if err != nil {
+		return ChangeSet{}, fmt.Errorf("github GET %s: %w", path, err)
+	}
 	cs.Changes = append(cs.Changes, changes...)
 	if patch != (repoPatch{}) {
 		cs.repoPatch = &patch
@@ -92,7 +98,7 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 
 // diffRepo compares live GitHub repository settings against desired config and
 // returns the remaining changes along with the minimal PATCH payload.
-func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, repoPatch) {
+func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, repoPatch, error) {
 	var changes []Change
 	var patch repoPatch
 
@@ -110,11 +116,40 @@ func diffRepo(live repoResponse, desired *config.RepositoryConfig) ([]Change, re
 			patch.Homepage = &want
 		}
 	}
-	return changes, patch
+	if f := desired.Features; f != nil {
+		checks := []struct {
+			name, apiField string
+			live           *bool
+			want           *config.Bool
+			dst            **bool
+		}{
+			{"features.issues", "has_issues", live.HasIssues, f.Issues, &patch.HasIssues},
+			{"features.wiki", "has_wiki", live.HasWiki, f.Wiki, &patch.HasWiki},
+			{"features.projects", "has_projects", live.HasProjects, f.Projects, &patch.HasProjects},
+		}
+		for _, chk := range checks {
+			ch, val, err := boolChange(chk.name, chk.apiField, chk.live, chk.want)
+			if err != nil {
+				return nil, repoPatch{}, err
+			}
+			if val != nil {
+				changes = append(changes, ch)
+				*chk.dst = val
+			}
+		}
+	}
+	return changes, patch, nil
 }
 
 func hasRepoSettings(r *config.RepositoryConfig) bool {
-	return r != nil && (r.Description != nil || r.Homepage != nil)
+	if r == nil {
+		return false
+	}
+	if r.Description != nil || r.Homepage != nil {
+		return true
+	}
+	return r.Features != nil &&
+		(r.Features.Issues != nil || r.Features.Wiki != nil || r.Features.Projects != nil)
 }
 
 func stringChange(name, current, desired string) (Change, bool) {
@@ -127,6 +162,25 @@ func stringChange(name, current, desired string) (Change, bool) {
 		Kind:     ChangeUpdate,
 		Summary:  fmt.Sprintf("%q -> %q", current, desired),
 	}, true
+}
+
+func boolChange(name, apiField string, live *bool, desired *config.Bool) (Change, *bool, error) {
+	if desired == nil {
+		return Change{}, nil, nil
+	}
+	if live == nil {
+		return Change{}, nil, fmt.Errorf("response omitted %s", apiField)
+	}
+	want := bool(*desired)
+	if *live == want {
+		return Change{}, nil, nil
+	}
+	return Change{
+		Resource: "repository",
+		Name:     name,
+		Kind:     ChangeUpdate,
+		Summary:  fmt.Sprintf("%t -> %t", *live, want),
+	}, &want, nil
 }
 
 func derefString(s *string) string {

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,19 @@ func (v *Version) UnmarshalYAML(n *yaml.Node) error {
 		return fmt.Errorf("unsupported config version %q; expected integer 1", n.Value)
 	}
 	*v = 1
+	return nil
+}
+
+// Bool is a strict YAML 1.2 boolean (true or false only, rejecting YAML 1.1
+// string coercions such as "yes" or "off").
+type Bool bool
+
+// UnmarshalYAML requires a native YAML 1.2 boolean scalar (true or false).
+func (b *Bool) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!bool" || (n.Value != "true" && n.Value != "false") {
+		return errors.New("value must be a boolean (true or false)")
+	}
+	*b = n.Value == "true"
 	return nil
 }
 

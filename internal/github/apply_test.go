@@ -196,6 +196,67 @@ func TestClientApply(t *testing.T) {
 		}
 	})
 
+	t.Run("applies feature toggles and verifies mismatch or omission", func(t *testing.T) {
+		t.Parallel()
+		var gotBody map[string]any
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"has_issues":true,"has_wiki":true,"has_projects":true}`))
+				return
+			}
+			raw, _ := io.ReadAll(r.Body)
+			gotBody = nil
+			_ = json.Unmarshal(raw, &gotBody)
+			if gotBody["has_projects"] == false {
+				_, _ = w.Write([]byte(`{"has_projects":true}`))
+				return
+			}
+			if gotBody["has_issues"] == false {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			_, _ = w.Write(raw)
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wiki := config.Bool(false)
+		cs, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Features: &config.FeaturesConfig{Wiki: &wiki}},
+		})
+		if err != nil || c.Apply(context.Background(), cs) != nil || len(gotBody) != 1 || gotBody["has_wiki"] != false {
+			t.Fatalf("apply wiki err=%v body=%v", err, gotBody)
+		}
+
+		proj := config.Bool(false)
+		badCS, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Features: &config.FeaturesConfig{Projects: &proj}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Apply(context.Background(), badCS); err == nil || !strings.Contains(err.Error(), "features.projects: true -> false") {
+			t.Fatalf("got %v, want features.projects mismatch", err)
+		}
+
+		issues := config.Bool(false)
+		omitCS, err := c.Plan(context.Background(), config.Config{
+			Version:    1,
+			Repository: &config.RepositoryConfig{Features: &config.FeaturesConfig{Issues: &issues}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Apply(context.Background(), omitCS); err == nil || !strings.Contains(err.Error(), "omitted has_issues") {
+			t.Fatalf("got %v, want omitted has_issues", err)
+		}
+	})
+
 	t.Run("refuses redirects on PATCH without following", func(t *testing.T) {
 		t.Parallel()
 		var movedHit atomic.Bool
