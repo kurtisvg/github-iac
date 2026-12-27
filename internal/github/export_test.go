@@ -45,10 +45,14 @@ func TestClientExport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/repos/kurtisvg/github-iac" {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac":
+					_, _ = w.Write([]byte(tc.liveJSON))
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/actions/permissions/workflow":
+					_, _ = w.Write([]byte(`{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}`))
+				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 				}
-				_, _ = w.Write([]byte(tc.liveJSON))
 			}))
 			defer srv.Close()
 

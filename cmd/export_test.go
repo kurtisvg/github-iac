@@ -16,15 +16,22 @@ import (
 func TestExportCommand(t *testing.T) {
 	t.Run("writes valid YAML to stdout", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || r.URL.Path != "/repos/kurtisvg/github-iac" {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"description": "Decentralized CLI",
+					"homepage":    "https://example.com",
+					"has_issues":  true,
+					"has_wiki":    false,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/actions/permissions/workflow":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"default_workflow_permissions":     "read",
+					"can_approve_pull_request_reviews": false,
+				})
+			default:
 				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"description": "Decentralized CLI",
-				"homepage":    "https://example.com",
-				"has_issues":  true,
-				"has_wiki":    false,
-			})
 		}))
 		defer srv.Close()
 
@@ -41,6 +48,8 @@ func TestExportCommand(t *testing.T) {
 		desc := config.Description("Decentralized CLI")
 		hp := config.Homepage("https://example.com")
 		issues, wiki := config.Bool(true), config.Bool(false)
+		readPerm := config.WorkflowPermissionsRead
+		canApprove := config.Bool(false)
 		want := config.Config{
 			Version: 1,
 			Repository: &config.RepositoryConfig{
@@ -50,6 +59,10 @@ func TestExportCommand(t *testing.T) {
 					Issues: &issues,
 					Wiki:   &wiki,
 				},
+			},
+			Actions: &config.ActionsConfig{
+				DefaultWorkflowPermissions: &readPerm,
+				AllowCreateAndApprovePRs:   &canApprove,
 			},
 		}
 		got, err := config.Parse(".github/config.yaml", stdout.Bytes())

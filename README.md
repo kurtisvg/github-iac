@@ -7,7 +7,7 @@ inside that repository.
 
 Commands that talk to GitHub read these environment variables:
 
-- `GITHUB_TOKEN` — required GitHub token for API authentication (`apply` requires repository `Administration: write`, such as a fine-grained token or GitHub App token; the default Actions `GITHUB_TOKEN` does not have this permission).
+- `GITHUB_TOKEN` — required GitHub token for API authentication (`Administration: Read-only` enables Actions `plan`/`export`; `Administration: Read and write` is required for pull request merge settings and `apply`; the default Actions `GITHUB_TOKEN` cannot write repository settings).
 - `GITHUB_REPOSITORY` — optional default `owner/name` (overridden by `--repo`).
 
 ## Usage
