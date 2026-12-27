@@ -30,6 +30,13 @@ func (c *Client) Export(ctx context.Context) (config.Config, error) {
 		Description: &desc,
 		Homepage:    &homepage,
 	}
+	if live.Topics != nil {
+		topics, err := config.ParseTopics(normalizeTopics(live.Topics))
+		if err != nil {
+			return config.Config{}, fmt.Errorf("export %s: repository.topics: %w", c.repo, err)
+		}
+		repoCfg.Topics = &topics
+	}
 	if live.HasIssues != nil || live.HasWiki != nil || live.HasProjects != nil {
 		repoCfg.Features = &config.FeaturesConfig{
 			Issues:   toConfigBool(live.HasIssues),

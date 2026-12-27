@@ -22,14 +22,14 @@ func TestClientExport(t *testing.T) {
 		wantHomepage string
 	}{
 		{
-			name:         "exports description, homepage, and features",
-			liveJSON:     `{"description":"Decentralized CLI","homepage":"https://example.com","has_issues":true,"has_wiki":false,"has_projects":true}`,
+			name:         "exports description, homepage, topics, and features",
+			liveJSON:     `{"description":"Decentralized CLI","homepage":"https://example.com","topics":["cli","go"],"has_issues":true,"has_wiki":false,"has_projects":true}`,
 			wantDesc:     "Decentralized CLI",
 			wantHomepage: "https://example.com",
 		},
 		{
 			name:         "exports empty fields when live is null",
-			liveJSON:     `{"description":null,"homepage":null}`,
+			liveJSON:     `{"description":null,"homepage":null,"topics":[]}`,
 			wantDesc:     "",
 			wantHomepage: "",
 		},
@@ -65,10 +65,13 @@ func TestClientExport(t *testing.T) {
 				cfg.Repository.Homepage == nil || string(*cfg.Repository.Homepage) != tc.wantHomepage {
 				t.Fatalf("Export = %+v, want desc=%q homepage=%q", cfg, tc.wantDesc, tc.wantHomepage)
 			}
-			if tc.name == "exports description, homepage, and features" {
+			if tc.name == "exports description, homepage, topics, and features" {
 				f := cfg.Repository.Features
 				if f == nil || f.Issues == nil || !*f.Issues || f.Wiki == nil || *f.Wiki || f.Projects == nil || !*f.Projects {
 					t.Fatalf("exported features = %+v, want issues=true wiki=false projects=true", f)
+				}
+				if cfg.Repository.Topics == nil || len(*cfg.Repository.Topics) != 2 || (*cfg.Repository.Topics)[0] != "cli" {
+					t.Fatalf("exported topics = %+v, want [cli go]", cfg.Repository.Topics)
 				}
 			}
 
@@ -119,6 +122,23 @@ func TestClientExport(t *testing.T) {
 		_, err = c.Export(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "repository.homepage") {
 			t.Fatalf("got %v, want homepage validation error", err)
+		}
+	})
+
+	t.Run("rejects invalid live topic", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"description":"ok","topics":["bad_topic"]}`))
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Export(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "repository.topics") {
+			t.Fatalf("got %v, want topics validation error", err)
 		}
 	})
 
