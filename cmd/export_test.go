@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,10 @@ func TestExportCommand(t *testing.T) {
 			if r.Method != http.MethodGet || r.URL.Path != "/repos/kurtisvg/github-iac" {
 				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			}
-			_, _ = w.Write([]byte(`{"description":"Decentralized CLI"}`))
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"description": "Decentralized CLI",
+				"homepage":    "https://example.com",
+			})
 		}))
 		defer srv.Close()
 
@@ -30,7 +34,7 @@ func TestExportCommand(t *testing.T) {
 		if err := c.Execute(); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		want := "version: 1\nrepository:\n  description: Decentralized CLI\n"
+		want := "version: 1\nrepository:\n  description: Decentralized CLI\n  homepage: https://example.com\n"
 		if stdout.String() != want {
 			t.Errorf("stdout = %q, want %q", stdout.String(), want)
 		}

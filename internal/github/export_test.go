@@ -16,24 +16,28 @@ func TestClientExport(t *testing.T) {
 	repo := Repo{Owner: "kurtisvg", Name: "github-iac"}
 
 	tests := []struct {
-		name     string
-		liveJSON string
-		wantDesc string
+		name         string
+		liveJSON     string
+		wantDesc     string
+		wantHomepage string
 	}{
 		{
-			name:     "exports non-empty description",
-			liveJSON: `{"description":"Decentralized CLI"}`,
-			wantDesc: "Decentralized CLI",
+			name:         "exports description and homepage",
+			liveJSON:     `{"description":"Decentralized CLI","homepage":"https://example.com"}`,
+			wantDesc:     "Decentralized CLI",
+			wantHomepage: "https://example.com",
 		},
 		{
-			name:     "exports empty description when live is null",
-			liveJSON: `{"description":null}`,
-			wantDesc: "",
+			name:         "exports empty fields when live is null",
+			liveJSON:     `{"description":null,"homepage":null}`,
+			wantDesc:     "",
+			wantHomepage: "",
 		},
 		{
-			name:     "exports empty description when live is empty",
-			liveJSON: `{"description":""}`,
-			wantDesc: "",
+			name:         "exports empty fields when live is empty",
+			liveJSON:     `{"description":"","homepage":""}`,
+			wantDesc:     "",
+			wantHomepage: "",
 		},
 	}
 
@@ -56,9 +60,10 @@ func TestClientExport(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Export failed: %v", err)
 			}
-			if cfg.Version != 1 || cfg.Repository == nil || cfg.Repository.Description == nil ||
-				string(*cfg.Repository.Description) != tc.wantDesc {
-				t.Fatalf("Export = %+v, want version=1 description=%q", cfg, tc.wantDesc)
+			if cfg.Version != 1 || cfg.Repository == nil ||
+				cfg.Repository.Description == nil || string(*cfg.Repository.Description) != tc.wantDesc ||
+				cfg.Repository.Homepage == nil || string(*cfg.Repository.Homepage) != tc.wantHomepage {
+				t.Fatalf("Export = %+v, want desc=%q homepage=%q", cfg, tc.wantDesc, tc.wantHomepage)
 			}
 
 			// Round-trip invariant: Marshal -> Parse -> Plan must produce zero changes.
@@ -91,6 +96,23 @@ func TestClientExport(t *testing.T) {
 		_, err = c.Export(context.Background())
 		if err == nil || !strings.Contains(err.Error(), "export kurtisvg/github-iac: repository.description:") {
 			t.Fatalf("got %v, want export validation error", err)
+		}
+	})
+
+	t.Run("rejects unsafe live homepage", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"description":"ok","homepage":"javascript:alert(1)"}`))
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Export(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "repository.homepage") {
+			t.Fatalf("got %v, want homepage validation error", err)
 		}
 	})
 

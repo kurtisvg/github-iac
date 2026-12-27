@@ -38,6 +38,25 @@ func TestParseValid(t *testing.T) {
 			t.Fatalf("alias key got (%+v, %v), want version=1", aliasCfg, aliasErr)
 		}
 	})
+
+	t.Run("homepage", func(t *testing.T) {
+		t.Parallel()
+		cfg, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: https://example.com\n"))
+		if err != nil || cfg.Repository == nil || cfg.Repository.Homepage == nil ||
+			*cfg.Repository.Homepage != "https://example.com" {
+			t.Fatalf("got (%+v, %v)", cfg, err)
+		}
+
+		cleared, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: \"\"\n"))
+		if err != nil || cleared.Repository == nil || *cleared.Repository.Homepage != "" {
+			t.Fatalf("empty homepage got (%+v, %v)", cleared, err)
+		}
+
+		unmanaged, err := Parse(".github/config.yaml", []byte("version: 1\nrepository:\n  homepage: null\n"))
+		if err != nil || unmanaged.Repository == nil || unmanaged.Repository.Homepage != nil {
+			t.Fatalf("null homepage got (%+v, %v), want nil (unmanaged)", unmanaged, err)
+		}
+	})
 }
 
 func TestParseInvalid(t *testing.T) {
@@ -63,6 +82,13 @@ func TestParseInvalid(t *testing.T) {
 		{"description >350", "version: 1\nrepository:\n  description: " + strings.Repeat("a", 351) + "\n", "", "at most 350", 3},
 		{"description newline", "version: 1\nrepository:\n  description: \"a\\nb\"\n", "", "control", 3},
 		{"description RLM bidi", "version: 1\nrepository:\n  description: \"a\\u200fb\"\n", "", "bidi", 3},
+		{"homepage non-string", "version: 1\nrepository:\n  homepage: 123\n", "", "must be a string", 3},
+		{"homepage javascript scheme", "version: 1\nrepository:\n  homepage: javascript:alert(1)\n", "", "http or https", 3},
+		{"homepage credentials", "version: 1\nrepository:\n  homepage: https://u:p@example.com\n", "", "credentials", 3},
+		{"homepage whitespace", "version: 1\nrepository:\n  homepage: \"https://   \"\n", "", "printable ascii", 3},
+		{"homepage non-ascii homoglyph", "version: 1\nrepository:\n  homepage: \"https://ex\\u0430mple.com\"\n", "", "printable ascii", 3},
+		{"homepage backslash host", "version: 1\nrepository:\n  homepage: \"https://good.com\\\\evil.com\"\n", "", "http or https", 3},
+		{"homepage too long", "version: 1\nrepository:\n  homepage: https://example.com/" + strings.Repeat("a", 250) + "\n", "", "at most 256", 3},
 	}
 
 	for _, tc := range tests {
