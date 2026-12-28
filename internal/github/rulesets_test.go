@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,134 @@ func TestPlanMinimalBranchRulesets(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("hydrate %s: got %v, want %q", tc.name, err, tc.want)
 			}
+		}
+	})
+}
+
+func TestApplyMinimalBranchRulesets(t *testing.T) {
+	t.Parallel()
+	repo := Repo{Owner: "kurtisvg", Name: "ahh"}
+
+	t.Run("applies creates and updates before deletes", func(t *testing.T) {
+		t.Parallel()
+		var log []string
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			log = append(log, r.Method+" "+r.URL.Path)
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"},{"id":2,"name":"old","target":"branch","source_type":"Repository"}]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				_, _ = w.Write([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[]}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/2":
+				_, _ = w.Write([]byte(`{"id":2,"name":"old","source_type":"Repository","target":"branch","enforcement":"disabled","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[]}`))
+			case r.Method == http.MethodPost:
+				var req rulesetResponse
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &req)
+				req.ID = 10
+				_ = json.NewEncoder(w).Encode(req)
+			case r.Method == http.MethodPut:
+				var req rulesetResponse
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &req)
+				req.ID = 1
+				_ = json.NewEncoder(w).Encode(req)
+			case r.Method == http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+			}
+		}))
+		defer srv.Close()
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+		desired := config.Rulesets{
+			"main":    {Type: config.RulesetTypeBranch, Enforcement: config.RulesetEnforcementDisabled, Include: config.RefPatterns{"~DEFAULT_BRANCH"}},
+			"release": {Type: config.RulesetTypeBranch, Enforcement: config.RulesetEnforcementActive, Include: config.RefPatterns{"release/*"}},
+		}
+		cs, err := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &desired})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Apply(context.Background(), cs); err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+		want := []string{"PUT /repos/kurtisvg/ahh/rulesets/1", "POST /repos/kurtisvg/ahh/rulesets", "DELETE /repos/kurtisvg/ahh/rulesets/2"}
+		if strings.Join(log[len(log)-3:], ",") != strings.Join(want, ",") {
+			t.Fatalf("apply order = %v, want %v", log[len(log)-3:], want)
+		}
+	})
+
+	t.Run("rejects reused IDs, verification drift, and API errors", func(t *testing.T) {
+		t.Parallel()
+		var postBody, putBody, delBody string
+		var failStatus int
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets" {
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"}]`))
+				return
+			}
+			if r.Method == http.MethodGet {
+				_, _ = w.Write([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[]}`))
+				return
+			}
+			if failStatus != 0 {
+				w.WriteHeader(failStatus)
+				return
+			}
+			switch r.Method {
+			case http.MethodPost:
+				_, _ = w.Write([]byte(postBody))
+			case http.MethodPut:
+				_, _ = w.Write([]byte(putBody))
+			case http.MethodDelete:
+				_, _ = w.Write([]byte(delBody))
+			}
+		}))
+		defer srv.Close()
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+		createRS := config.Rulesets{
+			"main": {Type: config.RulesetTypeBranch, Enforcement: config.RulesetEnforcementActive, Include: config.RefPatterns{"~DEFAULT_BRANCH"}},
+			"new":  {Type: config.RulesetTypeBranch, Enforcement: config.RulesetEnforcementActive, Include: config.RefPatterns{"~ALL"}, Exclude: config.RefPatterns{"sandbox/*"}},
+		}
+		csCreate, _ := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &createRS})
+		for _, tc := range []struct{ body, want string }{
+			{`{"id":1,"name":"new","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":["refs/heads/sandbox/*"]}},"rules":[]}`, "reused existing ruleset ID 1"},
+			{`{"id":0,"name":"new","target":"branch"}`, "response identity"},
+			{`{"id":9,"name":"new","target":"branch","enforcement":"bad"}`, "invalid ruleset enforcement"},
+			{`{"id":9,"name":"new","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[]}`, "still differs"},
+		} {
+			postBody = tc.body
+			if err := c.Apply(context.Background(), csCreate); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("POST %s: got %v, want %q", tc.want, err, tc.want)
+			}
+		}
+		failStatus = http.StatusInternalServerError
+		if err := c.Apply(context.Background(), csCreate); err == nil {
+			t.Fatal("expected POST 500 error")
+		}
+
+		updRS := config.Rulesets{"main": {Type: config.RulesetTypeBranch, Enforcement: config.RulesetEnforcementDisabled, Include: config.RefPatterns{"~ALL"}, Exclude: config.RefPatterns{"old"}}}
+		csUpd, _ := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &updRS})
+		if err := c.Apply(context.Background(), csUpd); err == nil {
+			t.Fatal("expected PUT 500 error")
+		}
+		failStatus = 0
+		putBody = `{"id":1,"name":"main","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":["refs/heads/old"]}},"rules":[]}`
+		if err := c.Apply(context.Background(), csUpd); err == nil || !strings.Contains(err.Error(), "still differs") {
+			t.Fatalf("PUT drift got %v", err)
+		}
+		emptyRS := config.Rulesets{}
+		csDel, _ := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &emptyRS})
+		delBody = `{}`
+		if err := c.Apply(context.Background(), csDel); err == nil || !strings.Contains(err.Error(), "expected empty response body") {
+			t.Fatalf("non-empty DELETE got %v", err)
+		}
+		failStatus = http.StatusInternalServerError
+		if err := c.Apply(context.Background(), csDel); err == nil {
+			t.Fatal("expected DELETE 500 error")
+		}
+		if err := c.applyRulesets(context.Background(), []rulesetOp{{kind: ChangeKind{value: "bogus"}}}, nil); err == nil {
+			t.Fatal("expected unsupported action error")
 		}
 	})
 }
