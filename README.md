@@ -22,6 +22,10 @@ onto `PATH` (Linux, macOS, and Windows on `amd64` and `arm64`):
     GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
 ```
 
+In GitHub Actions, `lint`, `plan`, and `apply` require `CODEOWNERS` coverage for the
+active config file, the running workflow (`GITHUB_WORKFLOW_REF`), and the active
+`CODEOWNERS` file itself (pass `--dangerous-skip-owners-check` to bypass).
+
 ### On your local machine
 
 <details open>

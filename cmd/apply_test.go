@@ -14,6 +14,7 @@ import (
 )
 
 func TestApplyCommand(t *testing.T) {
+	t.Setenv("GITHUB_ACTIONS", "")
 	writeCfg := func(t *testing.T, content string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "config.yaml")
@@ -148,6 +149,34 @@ func TestApplyCommand(t *testing.T) {
 			if !strings.Contains(stdout.String(), "Plan for kurtisvg/github-iac:") ||
 				strings.Contains(stdout.String(), "Applied changes") {
 				t.Errorf("unexpected stdout on failed apply: %q", stdout.String())
+			}
+		})
+
+		t.Run("enforces CODEOWNERS in GitHub Actions unless skipped", func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("GITHUB_ACTIONS", "true")
+			t.Setenv("GITHUB_REPOSITORY", "kurtisvg/github-iac")
+			t.Setenv("GITHUB_WORKFLOW_REF", "kurtisvg/github-iac/.github/workflows/sync.yml@refs/heads/main")
+			t.Setenv("GITHUB_TOKEN", "")
+			cfgPath := writeCfg(t, "version: 1\n")
+
+			var stderr bytes.Buffer
+			c1 := NewCommand()
+			c1.SetErr(&stderr)
+			c1.SetArgs([]string{"apply", "--config", cfgPath})
+			if err := c1.Execute(); err == nil || !strings.Contains(err.Error(), "lint failed") {
+				t.Fatalf("got %v, want lint error before token check", err)
+			}
+
+			stderr.Reset()
+			c2 := NewCommand()
+			c2.SetErr(&stderr)
+			c2.SetArgs([]string{"apply", "--config", cfgPath, "--dangerous-skip-owners-check"})
+			if err := c2.Execute(); err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
+				t.Fatalf("with skip got %v, want GITHUB_TOKEN error", err)
+			}
+			if !strings.Contains(stderr.String(), "warning: skipping CODEOWNERS check") {
+				t.Errorf("stderr = %q, want warning", stderr.String())
 			}
 		})
 	})
