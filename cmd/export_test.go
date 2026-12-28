@@ -33,6 +33,12 @@ func TestExportCommand(t *testing.T) {
 				_ = json.NewEncoder(w).Encode([]map[string]any{
 					{"name": "bug", "color": "d73a4a", "description": "Broken"},
 				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/rulesets":
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{"id": 1, "name": "main", "target": "branch", "source_type": "Repository"},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/rulesets/1":
+				_, _ = w.Write([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[]}`))
 			default:
 				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			}
@@ -71,6 +77,13 @@ func TestExportCommand(t *testing.T) {
 			},
 			Labels: &config.LabelsConfig{
 				"bug": {Color: "d73a4a", Description: &bugDesc},
+			},
+			Rulesets: &config.Rulesets{
+				"main": {
+					Type:        config.RulesetTypeBranch,
+					Enforcement: config.RulesetEnforcementActive,
+					Include:     config.RefPatterns{"~DEFAULT_BRANCH"},
+				},
 			},
 		}
 		got, err := config.Parse(".github/config.yaml", stdout.Bytes())

@@ -255,3 +255,126 @@ func TestApplyMinimalBranchRulesets(t *testing.T) {
 		}
 	})
 }
+
+func TestExportMinimalBranchRulesets(t *testing.T) {
+	t.Parallel()
+	repo := Repo{Owner: "kurtisvg", Name: "ahh"}
+
+	t.Run("exports branch rulesets and round-trips with empty plan", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/kurtisvg/ahh":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case "/repos/kurtisvg/ahh/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+			case "/repos/kurtisvg/ahh/labels":
+				_, _ = w.Write([]byte(`[]`))
+			case "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"}]`))
+			case "/repos/kurtisvg/ahh/rulesets/1":
+				_, _ = w.Write([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH","refs/heads/release/*"],"exclude":["refs/heads/release/old"]}},"rules":[]}`))
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		cfg, err := c.Export(context.Background())
+		if err != nil || cfg.Rulesets == nil || len(*cfg.Rulesets) != 1 {
+			t.Fatalf("Export = (%+v, %v)", cfg.Rulesets, err)
+		}
+		raw, err := config.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\n%s", err, raw)
+		}
+		cs, err := c.Plan(context.Background(), reparsed)
+		if err != nil || !cs.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", cs, err)
+		}
+	})
+
+	t.Run("exports empty rulesets map when repo has none", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/kurtisvg/ahh":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case "/repos/kurtisvg/ahh/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+			case "/repos/kurtisvg/ahh/labels", "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		defer srv.Close()
+
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		cfg, err := c.Export(context.Background())
+		if err != nil || cfg.Rulesets == nil || len(*cfg.Rulesets) != 0 {
+			t.Fatalf("Export = (%+v, %v), want empty non-nil rulesets", cfg.Rulesets, err)
+		}
+		raw, err := config.Marshal(cfg)
+		if err != nil || !strings.Contains(string(raw), "rulesets: {}") {
+			t.Fatalf("Marshal = (%s, %v), want rulesets: {}", raw, err)
+		}
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		if cs, err := c.Plan(context.Background(), reparsed); err != nil || !cs.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", cs, err)
+		}
+	})
+
+	t.Run("skips Pro/Team-plan 403 but fails closed on rate limit or permission 403", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, body, rateLimitRemaining string
+			status                         int
+			wantErr                        string
+		}{
+			{"plan upgrade 403", `{"message":"Upgrade to GitHub Pro or make this repository public to enable this feature."}`, "", http.StatusForbidden, ""},
+			{"rate limited 403", `{"message":"Upgrade to GitHub Pro"}`, "0", http.StatusForbidden, "export kurtisvg/ahh: rulesets:"},
+			{"permission 403", `{"message":"Resource not accessible by personal access token"}`, "", http.StatusForbidden, "Resource not accessible"},
+			{"server 500", `{"message":"boom"}`, "", http.StatusInternalServerError, "boom"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/kurtisvg/ahh":
+						_, _ = w.Write([]byte(`{"description":"ok"}`))
+					case "/repos/kurtisvg/ahh/actions/permissions/workflow":
+						_, _ = w.Write([]byte(`{}`))
+					case "/repos/kurtisvg/ahh/labels":
+						_, _ = w.Write([]byte(`[]`))
+					case "/repos/kurtisvg/ahh/rulesets":
+						if tc.rateLimitRemaining != "" {
+							w.Header().Set("X-RateLimit-Remaining", tc.rateLimitRemaining)
+						}
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(tc.body))
+					}
+				}))
+				defer srv.Close()
+
+				c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+				cfg, err := c.Export(context.Background())
+				if tc.wantErr == "" {
+					if err != nil || cfg.Rulesets != nil {
+						t.Fatalf("got (%+v, %v), want nil rulesets", cfg.Rulesets, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
+}

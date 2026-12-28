@@ -324,6 +324,9 @@ func TestExportLabelsRoundTrip(t *testing.T) {
 			case "/repos/kurtisvg/github-iac/actions/permissions/workflow":
 				_, _ = w.Write([]byte(`{}`))
 				return
+			case "/repos/kurtisvg/github-iac/rulesets":
+				_, _ = w.Write([]byte(`[]`))
+				return
 			}
 			if r.URL.Query().Get("page") == "2" {
 				_, _ = w.Write([]byte(`[{"name":"alpha","color":"0075ca","description":null}]`))

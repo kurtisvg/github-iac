@@ -55,7 +55,7 @@ export GITHUB_REPOSITORY="owner/name"  # optional, overridden by --repo
 Required token permissions (the default Actions `GITHUB_TOKEN` cannot write
 repository settings):
 - `Administration`: `Read-only` for Actions `export` and `plan`.
-  `Read and write` for pull request merge settings and `apply`.
+  `Read and write` for pull request merge settings, rulesets, and `apply`.
 - `Issues`: `Read-only` for label `export` and `plan`. `Read and write` to
   `apply` labels.
 
@@ -66,8 +66,8 @@ gh-iac plan     # preview changes against GitHub
 gh-iac apply    # apply changes to GitHub
 ```
 
-Omitted fields stay unmanaged. When `labels` is present, `gh-iac` prunes
-unlisted labels (`labels: {}` removes all labels).
+Omitted fields stay unmanaged. When `labels` or `rulesets` is present, `gh-iac`
+prunes unlisted entries (`{}` removes all entries).
 
 ## Development
 

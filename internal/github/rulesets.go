@@ -154,6 +154,28 @@ func verifyRulesetResponse(method, path string, wantID int64, op rulesetOp, resp
 	return nil
 }
 
+func (c *Client) exportRulesets(ctx context.Context) (*config.Rulesets, error) {
+	live, err := c.fetchRulesets(ctx)
+	if err != nil {
+		var apiErr *apiError
+		if errors.As(err, &apiErr) && !apiErr.rateLimited &&
+			apiErr.status == http.StatusForbidden && isRulesetsUpgradeRequired(apiErr.message) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("export %s: rulesets: %w", c.repo, err)
+	}
+	out := make(config.Rulesets, len(live))
+	for name, rs := range live {
+		out[name] = rs.cfg
+	}
+	return &out, nil
+}
+
+func isRulesetsUpgradeRequired(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "upgrade to github") || strings.Contains(lower, "make this repository public")
+}
+
 func (c *Client) fetchRulesets(ctx context.Context) (map[string]liveRuleset, error) {
 	summaries, err := c.listRulesets(ctx)
 	if err != nil {
