@@ -52,6 +52,8 @@ func TestClientExport(t *testing.T) {
 					_, _ = w.Write([]byte(`{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}`))
 				case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/labels":
 					_, _ = w.Write([]byte(`[]`))
+				case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/rulesets":
+					_, _ = w.Write([]byte(`[]`))
 				default:
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 				}
