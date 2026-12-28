@@ -2,6 +2,10 @@ name: gh-iac
 
 on:
   pull_request:
+    paths:
+      - .github/config.yaml
+      - .github/CODEOWNERS
+      - .github/workflows/gh-iac-validate.yml
   workflow_dispatch:
 
 permissions: {}
