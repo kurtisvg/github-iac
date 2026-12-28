@@ -20,6 +20,7 @@ type Config struct {
 	Repository *RepositoryConfig `yaml:"repository,omitempty"`
 	Actions    *ActionsConfig    `yaml:"actions,omitempty"`
 	Labels     *LabelsConfig     `yaml:"labels,omitempty"`
+	Rulesets   *Rulesets         `yaml:"rulesets,omitempty"`
 }
 
 // Version is the config schema version (currently only integer 1).

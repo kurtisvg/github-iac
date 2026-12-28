@@ -1,0 +1,174 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v4"
+)
+
+const maxRulesetNameLength = 100
+
+// Rulesets maps ruleset names to their desired configuration.
+// An empty map prunes all live repository rulesets; nil leaves them unmanaged.
+type Rulesets map[string]RulesetConfig
+
+// RulesetConfig defines a GitHub repository ruleset.
+type RulesetConfig struct {
+	Type        RulesetType        `yaml:"type"`
+	Enforcement RulesetEnforcement `yaml:"enforcement"`
+	Include     RefPatterns        `yaml:"include"`
+	Exclude     RefPatterns        `yaml:"exclude,omitempty"`
+	Rules       RulesetRulesConfig `yaml:"rules,omitempty"`
+}
+
+// RulesetRulesConfig holds the rules enforced by a branch ruleset.
+type RulesetRulesConfig struct{}
+
+// UnmarshalYAML strictly decodes and validates rulesets with exact line marks.
+func (rs *Rulesets) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return errors.New("rulesets must be a mapping of name to ruleset config")
+	}
+	out := make(Rulesets, len(n.Content)/2)
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		keyPos := k
+		for k.Kind == yaml.AliasNode {
+			k = k.Alias
+		}
+		for v.Kind == yaml.AliasNode {
+			v = v.Alias
+		}
+		if k.Kind != yaml.ScalarNode || k.ShortTag() != "!!str" {
+			return rulesetLoadError(keyPos, "ruleset name must be a string")
+		}
+		if err := ValidateRulesetName(k.Value); err != nil {
+			return rulesetLoadError(keyPos, "%v", err)
+		}
+		if _, exists := out[k.Value]; exists {
+			return rulesetLoadError(keyPos, "duplicate ruleset %q", k.Value)
+		}
+		if v.Kind != yaml.MappingNode {
+			return rulesetLoadError(keyPos, "ruleset %q must be a mapping", k.Value)
+		}
+		// Run v.Load first so go-yaml enforces known fields, alias limits, and
+		// cycle detection before rejectRulesetNulls inspects the mapping.
+		var cfg RulesetConfig
+		if err := v.Load(&cfg, yaml.WithKnownFields(), yaml.WithUniqueKeys(), noMergeOpt); err != nil {
+			return prefixRulesetLoadError(k.Value, err)
+		}
+		if err := rejectRulesetNulls(k.Value, "", v, map[*yaml.Node]bool{}); err != nil {
+			return err
+		}
+		if err := cfg.Validate(); err != nil {
+			return rulesetLoadError(keyPos, "ruleset %q: %v", k.Value, err)
+		}
+		out[k.Value] = cfg
+	}
+	*rs = out
+	return nil
+}
+
+// rejectRulesetNulls prevents null values inside a declared ruleset from
+// silently decoding to false/0 and turning off protections on full PUT.
+func rejectRulesetNulls(rulesetName, prefix string, n *yaml.Node, visited map[*yaml.Node]bool) error {
+	if visited[n] {
+		return nil
+	}
+	visited[n] = true
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		k, v := n.Content[i], n.Content[i+1]
+		keyPos := k
+		for k.Kind == yaml.AliasNode {
+			k = k.Alias
+		}
+		for v.Kind == yaml.AliasNode {
+			v = v.Alias
+		}
+		field := k.Value
+		if prefix != "" {
+			field = prefix + "." + k.Value
+		}
+		if v.ShortTag() == "!!null" {
+			return rulesetLoadError(keyPos, "ruleset %q: field %q must not be null", rulesetName, field)
+		}
+		if v.Kind == yaml.MappingNode {
+			if err := rejectRulesetNulls(rulesetName, field, v, visited); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func prefixRulesetLoadError(name string, err error) error {
+	var loadErrs *yaml.LoadErrors
+	if errors.As(err, &loadErrs) {
+		prefixed := make([]*yaml.LoadError, len(loadErrs.Errors))
+		for i, le := range loadErrs.Errors {
+			cp := *le
+			cp.Message = fmt.Sprintf("ruleset %q: %s", name, le.Message)
+			prefixed[i] = &cp
+		}
+		return &yaml.LoadErrors{Errors: prefixed}
+	}
+	return fmt.Errorf("ruleset %q: %w", name, err)
+}
+
+// CanonicalBranchRef translates a branch ref pattern to GitHub's API ref form.
+func CanonicalBranchRef(pattern string) string {
+	if pattern == "~DEFAULT_BRANCH" || pattern == "~ALL" || strings.HasPrefix(pattern, "refs/heads/") {
+		return pattern
+	}
+	return "refs/heads/" + pattern
+}
+
+// Validate checks all domain invariants on a RulesetConfig.
+func (r RulesetConfig) Validate() error {
+	if _, err := ParseRulesetType(r.Type.value); err != nil {
+		return errors.New("type is required (branch)")
+	}
+	if _, err := ParseRulesetEnforcement(r.Enforcement.value); err != nil {
+		return errors.New("enforcement is required (active, disabled, or evaluate)")
+	}
+	if len(r.Include) == 0 {
+		return errors.New("include must contain at least one ref pattern")
+	}
+	if err := validateBranchRefs(r.Include); err != nil {
+		return err
+	}
+	return validateBranchRefs(r.Exclude)
+}
+
+// ValidateRulesetName checks that a ruleset name is safe and within GitHub's length limit.
+func ValidateRulesetName(name string) error {
+	if name == "" || strings.TrimSpace(name) != name || hasUnsafeChars(name) {
+		return fmt.Errorf("invalid ruleset name %q", name)
+	}
+	if utf8.RuneCountInString(name) > maxRulesetNameLength {
+		return fmt.Errorf("ruleset name must be at most %d characters", maxRulesetNameLength)
+	}
+	return nil
+}
+
+func validateBranchRefs(patterns RefPatterns) error {
+	seen := make(map[string]bool, len(patterns))
+	for _, p := range patterns {
+		if p == "" || hasUnsafeChars(p) || strings.ContainsFunc(p, unicode.IsSpace) || p == "refs/heads/" {
+			return fmt.Errorf("invalid ref pattern %q", p)
+		}
+		if strings.HasPrefix(p, "refs/tags/") {
+			return fmt.Errorf("ref pattern %q is not valid for branch rulesets", p)
+		}
+		canon := CanonicalBranchRef(p)
+		if seen[canon] {
+			return fmt.Errorf("duplicate ref pattern %q", p)
+		}
+		seen[canon] = true
+	}
+	return nil
+}
