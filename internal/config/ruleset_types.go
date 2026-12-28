@@ -248,3 +248,241 @@ func (ms *MergeMethods) UnmarshalYAML(n *yaml.Node) error {
 	*ms = out
 	return nil
 }
+
+const (
+	maxStatusCheckNameLength = 255
+	maxStatusAppSlugLength   = 64
+)
+
+var (
+	wellKnownAppIDBySlug = map[string]int64{
+		"github-actions": 15368,
+		"renovate":       2740,
+	}
+	wellKnownAppSlugByID = map[int64]string{
+		15368: "github-actions",
+		2740:  "renovate",
+	}
+)
+
+// StatusApp identifies a GitHub App source for a required status check by
+// built-in slug, public app slug, or positive numeric App ID.
+type StatusApp struct {
+	id   int64
+	slug string
+}
+
+// ParseStatusAppID validates a positive numeric GitHub App ID and attaches
+// its built-in slug when known.
+func ParseStatusAppID(id int64) (StatusApp, error) {
+	if id <= 0 {
+		return StatusApp{}, fmt.Errorf("app ID must be positive, got %d", id)
+	}
+	return StatusApp{id: id, slug: wellKnownAppSlugByID[id]}, nil
+}
+
+// ParseStatusAppSlug validates a GitHub App slug and attaches its built-in ID
+// when known.
+func ParseStatusAppSlug(raw string) (StatusApp, error) {
+	if !isValidAppSlug(raw) {
+		return StatusApp{}, fmt.Errorf("invalid app slug %q: expected lowercase letters, digits, and hyphens", raw)
+	}
+	return StatusApp{id: wellKnownAppIDBySlug[raw], slug: raw}, nil
+}
+
+func isValidAppSlug(s string) bool {
+	if s == "" || len(s) > maxStatusAppSlugLength {
+		return false
+	}
+	hasLetter := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLetter = true
+		case c >= '0' && c <= '9':
+		case c == '-' && i > 0 && i < len(s)-1:
+		default:
+			return false
+		}
+	}
+	return hasLetter
+}
+
+// ID returns the numeric GitHub App ID, or 0 if this slug requires API lookup.
+func (a StatusApp) ID() int64 { return a.id }
+
+// Slug returns the GitHub App slug when known, or "" for an unmapped numeric ID.
+func (a StatusApp) Slug() string { return a.slug }
+
+// Validate checks that a StatusApp holds a valid ID or slug.
+func (a StatusApp) Validate() error {
+	if a.id < 0 {
+		return fmt.Errorf("app ID must be positive, got %d", a.id)
+	}
+	if a.slug != "" {
+		parsed, err := ParseStatusAppSlug(a.slug)
+		if err != nil {
+			return err
+		}
+		if parsed.id != 0 && a.id != 0 && a.id != parsed.id {
+			return fmt.Errorf("app slug %q does not match ID %d", a.slug, a.id)
+		}
+		return nil
+	}
+	if a.id == 0 {
+		return errors.New("app must specify a slug or positive ID")
+	}
+	return nil
+}
+
+// MarshalYAML encodes well-known or named apps as strings and numeric IDs as integers.
+func (a StatusApp) MarshalYAML() (any, error) {
+	if err := a.Validate(); err != nil {
+		return nil, err
+	}
+	if a.slug != "" {
+		return a.slug, nil
+	}
+	return a.id, nil
+}
+
+// UnmarshalYAML accepts either a GitHub App slug string or a positive integer ID.
+func (a *StatusApp) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.ScalarNode {
+		return errors.New("app must be a GitHub App slug or positive integer ID")
+	}
+	switch n.ShortTag() {
+	case "!!int":
+		var id int64
+		if err := n.Decode(&id); err != nil {
+			return errors.New("app ID must be a positive integer")
+		}
+		parsed, err := ParseStatusAppID(id)
+		if err != nil {
+			return err
+		}
+		*a = parsed
+		return nil
+	case "!!str":
+		parsed, err := ParseStatusAppSlug(n.Value)
+		if err != nil {
+			return err
+		}
+		*a = parsed
+		return nil
+	default:
+		return errors.New("app must be a GitHub App slug or positive integer ID")
+	}
+}
+
+// StatusCheck identifies a single required status check and optional GitHub App source.
+type StatusCheck struct {
+	Name string     `yaml:"name"`
+	App  *StatusApp `yaml:"app,omitempty"`
+}
+
+// ValidateStatusCheckName checks that a required status check name is valid.
+func ValidateStatusCheckName(name string) error {
+	if name == "" || strings.TrimSpace(name) != name || hasUnsafeChars(name) {
+		return fmt.Errorf("invalid status check name %q", name)
+	}
+	if len(name) > maxStatusCheckNameLength {
+		return fmt.Errorf("status check name must be at most %d bytes", maxStatusCheckNameLength)
+	}
+	return nil
+}
+
+// MarshalYAML encodes checks without an app restriction as plain strings.
+func (c StatusCheck) MarshalYAML() (any, error) {
+	if err := ValidateStatusCheckName(c.Name); err != nil {
+		return nil, err
+	}
+	if c.App == nil {
+		return c.Name, nil
+	}
+	type rawCheck StatusCheck
+	return rawCheck(c), nil
+}
+
+// UnmarshalYAML accepts either a plain check name string or a {name, app} mapping.
+func (c *StatusCheck) UnmarshalYAML(n *yaml.Node) error {
+	switch n.Kind {
+	case yaml.ScalarNode:
+		if n.ShortTag() != "!!str" {
+			return errors.New("status check must be a string or {name, app} mapping")
+		}
+		if err := ValidateStatusCheckName(n.Value); err != nil {
+			return err
+		}
+		*c = StatusCheck{Name: n.Value}
+		return nil
+	case yaml.MappingNode:
+		type rawCheck StatusCheck
+		var raw rawCheck
+		if err := n.Load(&raw, yaml.WithKnownFields(), yaml.WithUniqueKeys(), noMergeOpt); err != nil {
+			return err
+		}
+		if err := ValidateStatusCheckName(raw.Name); err != nil {
+			return err
+		}
+		*c = StatusCheck(raw)
+		return nil
+	default:
+		return errors.New("status check must be a string or {name, app} mapping")
+	}
+}
+
+// StatusChecks is a validated non-empty list of unique required status checks.
+type StatusChecks []StatusCheck
+
+// UnmarshalYAML validates each status check and rejects empty lists or duplicates.
+func (cs *StatusChecks) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.SequenceNode {
+		return errors.New("checks must be a list of status checks")
+	}
+	if len(n.Content) == 0 {
+		return errors.New("checks must contain at least one status check")
+	}
+	out := make(StatusChecks, 0, len(n.Content))
+	seen := make(map[statusCheckKey]bool, len(n.Content))
+	for _, item := range n.Content {
+		pos := item
+		for item.Kind == yaml.AliasNode {
+			item = item.Alias
+		}
+		var sc StatusCheck
+		if err := sc.UnmarshalYAML(item); err != nil {
+			var loadErrs *yaml.LoadErrors
+			if errors.As(err, &loadErrs) {
+				return err
+			}
+			return rulesetLoadError(pos, "%v", err)
+		}
+		key := makeStatusCheckKey(sc)
+		if seen[key] {
+			return rulesetLoadError(pos, "duplicate status check %q", sc.Name)
+		}
+		seen[key] = true
+		out = append(out, sc)
+	}
+	*cs = out
+	return nil
+}
+
+type statusCheckKey struct {
+	name  string
+	hasID bool
+	id    int64
+	slug  string
+}
+
+func makeStatusCheckKey(sc StatusCheck) statusCheckKey {
+	if sc.App == nil {
+		return statusCheckKey{name: sc.Name}
+	}
+	if sc.App.id > 0 {
+		return statusCheckKey{name: sc.Name, hasID: true, id: sc.App.id}
+	}
+	return statusCheckKey{name: sc.Name, slug: sc.App.slug}
+}
