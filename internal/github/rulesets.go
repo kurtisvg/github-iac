@@ -72,6 +72,88 @@ func (c *Client) getRuleset(ctx context.Context, id int64) (rulesetResponse, err
 	return requestJSON[rulesetResponse](ctx, c, http.MethodGet, path, url.Values{"includes_parents": {"false"}}, nil)
 }
 
+func (c *Client) createRuleset(ctx context.Context, payload rulesetResponse) (rulesetResponse, error) {
+	return requestJSON[rulesetResponse](ctx, c, http.MethodPost, "/repos/"+c.repo.String()+"/rulesets", nil, payload)
+}
+
+func (c *Client) updateRuleset(ctx context.Context, id int64, payload rulesetResponse) (rulesetResponse, error) {
+	path := fmt.Sprintf("/repos/%s/rulesets/%d", c.repo, id)
+	return requestJSON[rulesetResponse](ctx, c, http.MethodPut, path, nil, payload)
+}
+
+func (c *Client) deleteRuleset(ctx context.Context, id int64) error {
+	path := fmt.Sprintf("/repos/%s/rulesets/%d", c.repo, id)
+	body, err := c.makeRequest(ctx, http.MethodDelete, path, nil, nil)
+	if err != nil {
+		return err
+	}
+	if len(body) != 0 {
+		return fmt.Errorf("github DELETE %s: expected empty response body", path)
+	}
+	return nil
+}
+
+func (c *Client) applyRulesets(ctx context.Context, ops []rulesetOp, liveIDs []int64) error {
+	basePath := "/repos/" + c.repo.String() + "/rulesets"
+	reservedIDs := make(map[int64]bool, len(liveIDs)+len(ops))
+	for _, id := range liveIDs {
+		if id > 0 {
+			reservedIDs[id] = true
+		}
+	}
+	for _, op := range ops {
+		if op.id > 0 {
+			reservedIDs[op.id] = true
+		}
+	}
+	for _, op := range ops {
+		switch op.kind {
+		case ChangeCreate:
+			resp, err := c.createRuleset(ctx, op.payload)
+			if err != nil {
+				return err
+			}
+			if err := verifyRulesetResponse(http.MethodPost, basePath, 0, op, resp); err != nil {
+				return err
+			}
+			if reservedIDs[resp.ID] {
+				return fmt.Errorf("github POST %s: response reused existing ruleset ID %d for %q", basePath, resp.ID, op.name)
+			}
+			reservedIDs[resp.ID] = true
+		case ChangeUpdate:
+			resp, err := c.updateRuleset(ctx, op.id, op.payload)
+			if err != nil {
+				return err
+			}
+			path := fmt.Sprintf("%s/%d", basePath, op.id)
+			if err := verifyRulesetResponse(http.MethodPut, path, op.id, op, resp); err != nil {
+				return err
+			}
+		case ChangeDelete:
+			if err := c.deleteRuleset(ctx, op.id); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unsupported ruleset action %q", op.kind)
+		}
+	}
+	return nil
+}
+
+func verifyRulesetResponse(method, path string, wantID int64, op rulesetOp, resp rulesetResponse) error {
+	if resp.ID <= 0 || resp.Name != op.name || (wantID > 0 && resp.ID != wantID) {
+		return fmt.Errorf("github %s %s: response identity (%d, %q) does not match ruleset %q", method, path, resp.ID, resp.Name, op.name)
+	}
+	actual, err := parseRuleset(resp)
+	if err != nil {
+		return fmt.Errorf("github %s %s: %w", method, path, err)
+	}
+	if summary, changed := diffRuleset(actual, op.desired); changed {
+		return fmt.Errorf("github %s %s: applied ruleset %q still differs (%s)", method, path, op.name, summary)
+	}
+	return nil
+}
+
 func (c *Client) fetchRulesets(ctx context.Context) (map[string]liveRuleset, error) {
 	summaries, err := c.listRulesets(ctx)
 	if err != nil {
