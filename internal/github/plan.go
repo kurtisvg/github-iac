@@ -14,8 +14,12 @@ import (
 // ChangeKind classifies a planned change to a GitHub resource.
 type ChangeKind struct{ value string }
 
-// ChangeUpdate marks an in-place modification to an existing setting.
-var ChangeUpdate = ChangeKind{value: "update"}
+// Predefined change kinds.
+var (
+	ChangeCreate = ChangeKind{value: "create"}
+	ChangeUpdate = ChangeKind{value: "update"}
+	ChangeDelete = ChangeKind{value: "delete"}
+)
 
 // String returns the change kind name.
 func (k ChangeKind) String() string { return k.value }
@@ -23,8 +27,12 @@ func (k ChangeKind) String() string { return k.value }
 // Symbol returns the single-character diff prefix for the change kind.
 func (k ChangeKind) Symbol() string {
 	switch k.value {
+	case "create":
+		return "+"
 	case "update":
 		return "~"
+	case "delete":
+		return "-"
 	default:
 		return "?"
 	}
@@ -53,6 +61,7 @@ type ChangeSet struct {
 	topicsPatch    *[]string
 	actionsPatch   *workflowPermissions
 	desiredActions *config.ActionsConfig
+	labelOps       []labelOp
 }
 
 // Empty reports whether no changes are planned.
@@ -100,6 +109,14 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 	}
 	if err := c.planActions(ctx, cfg.Actions, &cs); err != nil {
 		return ChangeSet{}, err
+	}
+	if cfg.Labels != nil {
+		labelChanges, labelOps, err := c.planLabels(ctx, *cfg.Labels)
+		if err != nil {
+			return ChangeSet{}, err
+		}
+		cs.Changes = append(cs.Changes, labelChanges...)
+		cs.labelOps = labelOps
 	}
 	return cs, nil
 }
