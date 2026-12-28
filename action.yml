@@ -1,0 +1,86 @@
+name: Setup gh-iac
+description: Download, verify, and install the pinned gh-iac release binary onto PATH.
+
+runs:
+  using: composite
+  steps:
+    - name: Install verified gh-iac binary
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+
+        version_file="${ACTION_PATH}/internal/version/version.txt"
+        if [ ! -f "$version_file" ]; then
+          echo "gh-iac action: missing ${version_file}" >&2
+          exit 1
+        fi
+
+        version="$(tr -d '\r\n' < "$version_file")"
+
+        ext=""
+        case "${RUNNER_OS:-}" in
+          Linux)
+            os="linux"
+            ;;
+          macOS)
+            os="darwin"
+            ;;
+          Windows)
+            os="windows"
+            ext=".exe"
+            ;;
+          *)
+            echo "gh-iac action: unsupported runner OS '${RUNNER_OS:-}'" >&2
+            exit 1
+            ;;
+        esac
+
+        case "${RUNNER_ARCH:-}" in
+          X64)
+            arch="amd64"
+            ;;
+          ARM64)
+            arch="arm64"
+            ;;
+          *)
+            echo "gh-iac action: unsupported runner architecture '${RUNNER_ARCH:-}'" >&2
+            exit 1
+            ;;
+        esac
+
+        asset="gh-iac_${version}_${os}_${arch}${ext}"
+        work_dir="$(mktemp -d "${RUNNER_TEMP}/gh-iac-download.XXXXXX")"
+        trap 'rm -rf "$work_dir"' EXIT
+
+        gh release download "v${version}" \
+          --repo kurtisvg/github-iac \
+          --pattern "$asset" \
+          --dir "$work_dir"
+
+        gh attestation verify "${work_dir}/${asset}" \
+          --repo kurtisvg/github-iac \
+          --signer-workflow kurtisvg/github-iac/.github/workflows/release.yml \
+          --source-ref refs/heads/main \
+          --deny-self-hosted-runners
+
+        bin_dir="${RUNNER_TEMP}/gh-iac/bin"
+        bin_path="${bin_dir}/gh-iac${ext}"
+        mkdir -p "$bin_dir"
+        mv "${work_dir}/${asset}" "$bin_path"
+        chmod +x "$bin_path"
+
+        actual_version="$("$bin_path" --version | tr -d '\r\n')"
+        if [ "$actual_version" != "gh-iac ${version}" ]; then
+          rm -f "$bin_path"
+          echo "gh-iac action: version mismatch (got '${actual_version}', want 'gh-iac ${version}')" >&2
+          exit 1
+        fi
+
+        if [ "$os" = "windows" ] && command -v cygpath >/dev/null 2>&1; then
+          cygpath -w "$bin_dir" >> "$GITHUB_PATH"
+        else
+          echo "$bin_dir" >> "$GITHUB_PATH"
+        fi

@@ -1,41 +1,74 @@
 # GitHub IAC
 
-`gh-iac` is a Go CLI that manages a GitHub repository from `.github/config.yaml`
-inside that repository.
+`gh-iac` manages a GitHub repository's settings from `.github/config.yaml` inside that
+repository.
 
 ## Setup
 
-Commands that talk to GitHub read these environment variables:
+### On your repo (GitHub Actions)
 
-- `GITHUB_TOKEN` — required GitHub token for API authentication (`Administration: Read-only` enables Actions `plan`/`export`; `Administration: Read and write` is required for pull request merge settings and `apply`; `Issues: Read-only` enables label `export`/`plan` and `Issues: Read and write` is required to `apply` labels; the default Actions `GITHUB_TOKEN` cannot write repository settings).
-- `GITHUB_REPOSITORY` — optional default `owner/name` (overridden by `--repo`).
+Pin `kurtisvg/github-iac` to a release commit SHA to install a verified `gh-iac` binary
+onto `PATH` (Linux, macOS, and Windows on `amd64` and `arm64`):
+
+```yaml
+# Pull requests (no secrets)
+- uses: kurtisvg/github-iac@<sha> # v0.1.0
+- run: gh-iac lint
+
+# Main branch
+- uses: kurtisvg/github-iac@<sha> # v0.1.0
+- run: gh-iac apply
+  env:
+    GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+```
+
+### On your local machine
+
+<details open>
+<summary>Install binary (Linux, macOS, Windows)</summary>
+
+Download a binary from [Releases](https://github.com/kurtisvg/github-iac/releases):
+
+```sh
+VERSION=0.1.0
+OS=linux   # linux | darwin | windows
+ARCH=amd64 # amd64 | arm64
+
+curl -fsSL -o gh-iac \
+  "https://github.com/kurtisvg/github-iac/releases/download/v${VERSION}/gh-iac_${VERSION}_${OS}_${ARCH}"
+chmod +x gh-iac
+mv gh-iac ~/.local/bin/gh-iac
+```
+
+</details>
 
 ## Usage
 
-Start by exporting your repository's live settings as YAML (omitted fields stay unmanaged; when `labels` is present, unlisted labels are pruned and `labels: {}` removes all labels):
+Set `GITHUB_TOKEN` (and optionally `GITHUB_REPOSITORY`) before running commands
+that call GitHub:
 
 ```sh
-gh-iac export --repo owner/name
+export GITHUB_TOKEN="$(gh auth token)" # or a GitHub PAT
+export GITHUB_REPOSITORY="owner/name"  # optional, overridden by --repo
 ```
 
-Validate `.github/config.yaml`:
+Required token permissions (the default Actions `GITHUB_TOKEN` cannot write
+repository settings):
+- `Administration`: `Read-only` for Actions `export` and `plan`.
+  `Read and write` for pull request merge settings and `apply`.
+- `Issues`: `Read-only` for label `export` and `plan`. `Read and write` to
+  `apply` labels.
 
 ```sh
-gh-iac lint
+gh-iac export   # write live settings as YAML
+gh-iac lint     # validate .github/config.yaml offline
+gh-iac plan     # preview changes against GitHub
+gh-iac apply    # apply changes to GitHub
 ```
 
-Preview changes against GitHub:
-
-```sh
-gh-iac plan --repo owner/name
-```
-
-Apply changes to GitHub:
-
-```sh
-gh-iac apply --repo owner/name
-```
+Omitted fields stay unmanaged. When `labels` is present, `gh-iac` prunes
+unlisted labels (`labels: {}` removes all labels).
 
 ## Development
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for setup, run, build, lint, test, and layout details.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for local build, lint, test, and layout details.
