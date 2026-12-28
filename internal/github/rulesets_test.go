@@ -378,3 +378,91 @@ func TestExportMinimalBranchRulesets(t *testing.T) {
 		}
 	})
 }
+
+func TestBooleanBranchRulesetRules(t *testing.T) {
+	t.Parallel()
+	repo := Repo{Owner: "kurtisvg", Name: "ahh"}
+
+	t.Run("plans, applies, and exports all four boolean rules", func(t *testing.T) {
+		t.Parallel()
+		var live rulesetResponse
+		_ = json.Unmarshal([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[{"type":"deletion"}]}`), &live)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/labels":
+				_, _ = w.Write([]byte(`[]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"}]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				_ = json.NewEncoder(w).Encode(live)
+			case r.Method == http.MethodPut && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				var req rulesetResponse
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &req)
+				req.ID = 1
+				req.SourceType = "Repository"
+				live = req
+				_ = json.NewEncoder(w).Encode(live)
+			}
+		}))
+		defer srv.Close()
+
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		desired := config.Rulesets{
+			"main": {
+				Type:        config.RulesetTypeBranch,
+				Enforcement: config.RulesetEnforcementActive,
+				Include:     config.RefPatterns{"~DEFAULT_BRANCH"},
+				Rules: config.RulesetRulesConfig{
+					RestrictCreate:       true,
+					RestrictDelete:       false,
+					RestrictForcePush:    true,
+					RequireLinearHistory: true,
+				},
+			},
+		}
+		cs, err := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &desired})
+		if err != nil || len(cs.Changes) != 1 {
+			t.Fatalf("Plan = (%+v, %v)", cs.Changes, err)
+		}
+		for _, sub := range []string{"restrict_create false -> true", "restrict_delete true -> false", "restrict_force_push false -> true", "require_linear_history false -> true"} {
+			if !strings.Contains(cs.Changes[0].Summary, sub) {
+				t.Errorf("summary %q missing %q", cs.Changes[0].Summary, sub)
+			}
+		}
+		if err := c.Apply(context.Background(), cs); err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+		exported, err := c.Export(context.Background())
+		if err != nil {
+			t.Fatalf("Export failed: %v", err)
+		}
+		raw, _ := config.Marshal(exported)
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\n%s", err, raw)
+		}
+		after, err := c.Plan(context.Background(), reparsed)
+		if err != nil || !after.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", after, err)
+		}
+	})
+
+	t.Run("rejects duplicate boolean rules or unexpected parameters", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ raw, want string }{
+			{`{"name":"m","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"deletion"}]}`, "duplicate rule type"},
+			{`{"name":"m","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"creation","parameters":{"x":1}}]}`, "unexpected parameters"},
+		} {
+			var resp rulesetResponse
+			_ = json.Unmarshal([]byte(tc.raw), &resp)
+			if _, err := parseRuleset(resp); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parse %s: got %v, want %q", tc.want, err, tc.want)
+			}
+		}
+	})
+}

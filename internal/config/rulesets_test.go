@@ -123,3 +123,55 @@ func TestParseMinimalBranchRulesetsInvalid(t *testing.T) {
 		t.Fatalf("prefixRulesetLoadError fallback = %q", got)
 	}
 }
+
+func TestParseBooleanBranchRulesetRules(t *testing.T) {
+	t.Parallel()
+
+	input := `version: 1
+rulesets:
+  main:
+    type: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    rules:
+      restrict_create: false
+      restrict_delete: true
+      restrict_force_push: true
+      require_linear_history: true
+`
+	cfg, err := Parse(".github/config.yaml", []byte(input))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	r := (*cfg.Rulesets)["main"].Rules
+	if r.RestrictCreate || !r.RestrictDelete || !r.RestrictForcePush || !r.RequireLinearHistory {
+		t.Fatalf("unexpected parsed rules: %+v", r)
+	}
+	raw, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	if strings.Contains(string(raw), "restrict_create") {
+		t.Fatalf("expected false restrict_create to be omitted on marshal:\n%s", raw)
+	}
+	if _, err := Parse(".github/config.yaml", raw); err != nil {
+		t.Fatalf("re-parse failed: %v\n%s", err, raw)
+	}
+
+	for _, tc := range []struct {
+		name, input, want string
+		line              int
+	}{
+		{"string bool", "version: 1\nrulesets:\n  main:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      restrict_delete: \"true\"\n", "boolean", 8},
+		{"null inner rule", "version: 1\nrulesets:\n  main:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      restrict_force_push: null\n", "must not be null", 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(".github/config.yaml", []byte(tc.input))
+			var valErrs ValidationErrors
+			if !errors.As(err, &valErrs) || len(valErrs) == 0 || valErrs[0].Line != tc.line || !strings.Contains(valErrs.Error(), tc.want) {
+				t.Fatalf("got %v, want %q on line %d", err, tc.want, tc.line)
+			}
+		})
+	}
+}

@@ -290,10 +290,38 @@ func parseRuleset(resp rulesetResponse) (config.RulesetConfig, error) {
 }
 
 func parseBranchRules(name string, raw []ruleResponse) (config.RulesetRulesConfig, error) {
-	if len(raw) > 0 {
-		return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: unsupported rule type %q", name, raw[0].Type)
+	var out config.RulesetRulesConfig
+	seen := make(map[string]bool, len(raw))
+	for _, r := range raw {
+		if seen[r.Type] {
+			return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: duplicate rule type %q", name, r.Type)
+		}
+		seen[r.Type] = true
+		switch r.Type {
+		case "creation", "deletion", "non_fast_forward", "required_linear_history":
+			if hasNonNullJSON(r.Parameters) {
+				return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: unexpected parameters on rule %q", name, r.Type)
+			}
+			switch r.Type {
+			case "creation":
+				out.RestrictCreate = true
+			case "deletion":
+				out.RestrictDelete = true
+			case "non_fast_forward":
+				out.RestrictForcePush = true
+			case "required_linear_history":
+				out.RequireLinearHistory = true
+			}
+		default:
+			return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: unsupported rule type %q", name, r.Type)
+		}
 	}
-	return config.RulesetRulesConfig{}, nil
+	return out, nil
+}
+
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 func parseBranchRefs(name string, raw []string) (config.RefPatterns, error) {
@@ -398,6 +426,18 @@ func diffRuleset(live, want config.RulesetConfig) (string, bool) {
 	if !normalizedRefsEqual(live.Exclude, want.Exclude) {
 		diffs = append(diffs, "exclude")
 	}
+	if live.Rules.RestrictCreate != want.Rules.RestrictCreate {
+		diffs = append(diffs, fmt.Sprintf("restrict_create %t -> %t", live.Rules.RestrictCreate, want.Rules.RestrictCreate))
+	}
+	if live.Rules.RestrictDelete != want.Rules.RestrictDelete {
+		diffs = append(diffs, fmt.Sprintf("restrict_delete %t -> %t", live.Rules.RestrictDelete, want.Rules.RestrictDelete))
+	}
+	if live.Rules.RestrictForcePush != want.Rules.RestrictForcePush {
+		diffs = append(diffs, fmt.Sprintf("restrict_force_push %t -> %t", live.Rules.RestrictForcePush, want.Rules.RestrictForcePush))
+	}
+	if live.Rules.RequireLinearHistory != want.Rules.RequireLinearHistory {
+		diffs = append(diffs, fmt.Sprintf("require_linear_history %t -> %t", live.Rules.RequireLinearHistory, want.Rules.RequireLinearHistory))
+	}
 	return strings.Join(diffs, ", "), len(diffs) > 0
 }
 
@@ -428,12 +468,25 @@ func encodeRuleset(name string, cfg config.RulesetConfig) (rulesetResponse, erro
 	if err != nil {
 		return rulesetResponse{}, fmt.Errorf("encode ruleset %q conditions: %w", name, err)
 	}
+	rules := []ruleResponse{}
+	if cfg.Rules.RestrictCreate {
+		rules = append(rules, ruleResponse{Type: "creation"})
+	}
+	if cfg.Rules.RestrictDelete {
+		rules = append(rules, ruleResponse{Type: "deletion"})
+	}
+	if cfg.Rules.RestrictForcePush {
+		rules = append(rules, ruleResponse{Type: "non_fast_forward"})
+	}
+	if cfg.Rules.RequireLinearHistory {
+		rules = append(rules, ruleResponse{Type: "required_linear_history"})
+	}
 	return rulesetResponse{
 		Name:         name,
 		Target:       cfg.Type.String(),
 		Enforcement:  cfg.Enforcement.String(),
 		BypassActors: []json.RawMessage{},
 		Conditions:   conds,
-		Rules:        []ruleResponse{},
+		Rules:        rules,
 	}, nil
 }
