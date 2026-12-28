@@ -45,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -56,3 +57,68 @@ jobs:
         with:
           version: v2.16.0
           args: --timeout 5m
+
+      - name: Detect changed config files
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          gh_iac=false
+          renovate=false
+          changed=""
+
+          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            changed="$(git diff --name-only HEAD^1 HEAD)"
+          elif [ "$EVENT_NAME" = "push" ] \
+            && [ -n "$BEFORE_SHA" ] \
+            && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null
+          then
+            changed="$(git diff --name-only "$BEFORE_SHA" HEAD)"
+          else
+            gh_iac=true
+            renovate=true
+          fi
+
+          while IFS= read -r f; do
+            case "$f" in
+              .github/config.yaml|.github/CODEOWNERS|CODEOWNERS|docs/CODEOWNERS)
+                gh_iac=true
+                ;;
+              .github/renovate.json)
+                renovate=true
+                ;;
+              .github/workflows/ci.yml)
+                gh_iac=true
+                renovate=true
+                ;;
+              .github/workflows/*)
+                gh_iac=true
+                ;;
+            esac
+          done <<< "$changed"
+
+          echo "gh_iac=$gh_iac" >> "$GITHUB_OUTPUT"
+          echo "renovate=$renovate" >> "$GITHUB_OUTPUT"
+
+      - name: Setup gh-iac
+        if: steps.changes.outputs.gh_iac == 'true'
+        uses: kurtisvg/github-iac@dff3baa021e7ce6b63514bed82a0e739e44bef40 # v0.1.0
+      - name: Validate .github/config.yaml
+        if: steps.changes.outputs.gh_iac == 'true'
+        run: gh-iac lint
+
+      - name: Setup Node for Renovate validation
+        if: steps.changes.outputs.renovate == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.15.1"
+      - name: Validate .github/renovate.json
+        if: steps.changes.outputs.renovate == 'true'
+        env:
+          RENOVATE_VERSION: 45.56.2
+        run: >-
+          npm exec --yes --package="renovate@$RENOVATE_VERSION" --
+          renovate-config-validator --strict --no-global .github/renovate.json
