@@ -27,11 +27,18 @@ type RulesetConfig struct {
 
 // RulesetRulesConfig holds the rules enforced by a branch ruleset.
 type RulesetRulesConfig struct {
-	RestrictCreate       Bool                   `yaml:"restrict_create,omitempty"`
-	RestrictDelete       Bool                   `yaml:"restrict_delete,omitempty"`
-	RestrictForcePush    Bool                   `yaml:"restrict_force_push,omitempty"`
-	RequireLinearHistory Bool                   `yaml:"require_linear_history,omitempty"`
-	PullRequest          *PullRequestRuleConfig `yaml:"pull_request,omitempty"`
+	RestrictCreate       Bool                    `yaml:"restrict_create,omitempty"`
+	RestrictDelete       Bool                    `yaml:"restrict_delete,omitempty"`
+	RestrictForcePush    Bool                    `yaml:"restrict_force_push,omitempty"`
+	RequireLinearHistory Bool                    `yaml:"require_linear_history,omitempty"`
+	PullRequest          *PullRequestRuleConfig  `yaml:"pull_request,omitempty"`
+	StatusChecks         *StatusChecksRuleConfig `yaml:"status_checks,omitempty"`
+}
+
+// StatusChecksRuleConfig configures GitHub's "Require status checks to pass before merging" rule.
+type StatusChecksRuleConfig struct {
+	RequireUpToDate Bool         `yaml:"require_up_to_date,omitempty"`
+	Checks          StatusChecks `yaml:"checks"`
 }
 
 // PullRequestRuleConfig configures GitHub's "Require a pull request before merging" rule.
@@ -113,9 +120,21 @@ func rejectRulesetNulls(rulesetName, prefix string, n *yaml.Node, visited map[*y
 		if v.ShortTag() == "!!null" {
 			return rulesetLoadError(keyPos, "ruleset %q: field %q must not be null", rulesetName, field)
 		}
-		if v.Kind == yaml.MappingNode {
+		switch v.Kind {
+		case yaml.MappingNode:
 			if err := rejectRulesetNulls(rulesetName, field, v, visited); err != nil {
 				return err
+			}
+		case yaml.SequenceNode:
+			for _, item := range v.Content {
+				for item.Kind == yaml.AliasNode {
+					item = item.Alias
+				}
+				if item.Kind == yaml.MappingNode {
+					if err := rejectRulesetNulls(rulesetName, field, item, visited); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -166,6 +185,11 @@ func (r RulesetConfig) Validate() error {
 			return fmt.Errorf("rules.pull_request: %w", err)
 		}
 	}
+	if r.Rules.StatusChecks != nil {
+		if err := r.Rules.StatusChecks.Validate(); err != nil {
+			return fmt.Errorf("rules.status_checks: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -188,6 +212,30 @@ func (p PullRequestRuleConfig) Validate() error {
 			}
 			seen[m] = true
 		}
+	}
+	return nil
+}
+
+// Validate checks invariants on a StatusChecksRuleConfig.
+func (s StatusChecksRuleConfig) Validate() error {
+	if len(s.Checks) == 0 {
+		return errors.New("checks must contain at least one status check")
+	}
+	seen := make(map[statusCheckKey]bool, len(s.Checks))
+	for _, sc := range s.Checks {
+		if err := ValidateStatusCheckName(sc.Name); err != nil {
+			return err
+		}
+		if sc.App != nil {
+			if err := sc.App.Validate(); err != nil {
+				return fmt.Errorf("check %q: %w", sc.Name, err)
+			}
+		}
+		key := makeStatusCheckKey(sc)
+		if seen[key] {
+			return fmt.Errorf("duplicate status check %q", sc.Name)
+		}
+		seen[key] = true
 	}
 	return nil
 }

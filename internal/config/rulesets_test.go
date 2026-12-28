@@ -269,3 +269,115 @@ rulesets:
 		}
 	}
 }
+
+func TestParseStatusChecksRulesetRule(t *testing.T) {
+	t.Parallel()
+
+	input := `version: 1
+rulesets:
+  main:
+    type: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    rules:
+      status_checks:
+        require_up_to_date: false
+        checks:
+          - name: lint
+            app: github-actions
+          - name: deps
+            app: 2740
+          - name: cov
+            app: codecov
+          - name: custom
+            app: 254
+          - legacy-check
+`
+	cfg, err := Parse(".github/config.yaml", []byte(input))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	sc := (*cfg.Rulesets)["main"].Rules.StatusChecks
+	if sc == nil || sc.RequireUpToDate || len(sc.Checks) != 5 {
+		t.Fatalf("unexpected status_checks: %+v", sc)
+	}
+	if sc.Checks[0].App.ID() != 15368 || sc.Checks[0].App.Slug() != "github-actions" ||
+		sc.Checks[1].App.ID() != 2740 || sc.Checks[1].App.Slug() != "renovate" ||
+		sc.Checks[2].App.ID() != 0 || sc.Checks[2].App.Slug() != "codecov" ||
+		sc.Checks[3].App.ID() != 254 || sc.Checks[3].App.Slug() != "" ||
+		sc.Checks[4].Name != "legacy-check" || sc.Checks[4].App != nil {
+		t.Fatalf("unexpected checks: %+v", sc.Checks)
+	}
+
+	raw, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	for _, want := range []string{"app: github-actions", "app: renovate", "app: codecov", "app: 254", "- legacy-check"} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("marshaled YAML missing %q:\n%s", want, raw)
+		}
+	}
+	if strings.Contains(string(raw), "require_up_to_date") {
+		t.Errorf("expected false require_up_to_date to be omitted:\n%s", raw)
+	}
+	if _, err := Parse(".github/config.yaml", raw); err != nil {
+		t.Fatalf("re-parse failed: %v\n%s", err, raw)
+	}
+
+	for _, tc := range []struct {
+		name, input, want string
+		line              int
+	}{
+		{"missing checks", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks: {}\n", "at least one status check", 3},
+		{"empty checks", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks: []\n", "at least one status check", 9},
+		{"checks not list", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks: lint\n", "must be a list", 9},
+		{"non-string scalar check", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks: [123]\n", "string or {name, app}", 9},
+		{"list item check", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - []\n", "string or {name, app}", 10},
+		{"blank check name", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks: [\"  \"]\n", "invalid status check name", 9},
+		{"long check name", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks: [" + strings.Repeat("a", 256) + "]\n", "at most 255", 9},
+		{"unknown field in check", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            extra: 1\n", "field extra not found", 11},
+		{"null app in check", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: null\n", "must not be null", 11},
+		{"zero app id", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: 0\n", "app ID must be positive", 11},
+		{"overflow app id", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: 999999999999999999999999999999\n", "positive integer", 11},
+		{"bool app", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: true\n", "slug or positive integer", 11},
+		{"map app", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: {}\n", "slug or positive integer", 11},
+		{"bad app slug digits", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: \"15368\"\n", "invalid app slug", 11},
+		{"bad app slug uppercase", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: GitHub-Actions\n", "invalid app slug", 11},
+		{"bad app slug trailing hyphen", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: bad-\n", "invalid app slug", 11},
+		{"dup built-in slug and id", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - name: lint\n            app: github-actions\n          - name: lint\n            app: 15368\n", "duplicate status check", 12},
+		{"dup alias check", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - &c {name: lint, app: codecov}\n          - *c\n", "duplicate status check", 11},
+		{"missing check name in map", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - app: github-actions\n", "invalid status check name", 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(".github/config.yaml", []byte(tc.input))
+			var valErrs ValidationErrors
+			if !errors.As(err, &valErrs) || len(valErrs) == 0 || valErrs[0].Line != tc.line || !strings.Contains(valErrs.Error(), tc.want) {
+				t.Fatalf("got %v, want %q on line %d", err, tc.want, tc.line)
+			}
+		})
+	}
+
+	// Direct Validate and MarshalYAML edge cases.
+	for _, app := range []StatusApp{{}, {id: -1}, {slug: "BAD"}, {id: 1, slug: "github-actions"}} {
+		if _, err := app.MarshalYAML(); err == nil {
+			t.Errorf("expected MarshalYAML error for %+v", app)
+		}
+	}
+	if _, err := (StatusCheck{}).MarshalYAML(); err == nil {
+		t.Fatal("expected MarshalYAML error for empty StatusCheck")
+	}
+	badApp := StatusApp{}
+	for _, s := range []StatusChecksRuleConfig{
+		{},
+		{Checks: StatusChecks{{Name: ""}}},
+		{Checks: StatusChecks{{Name: "lint", App: &badApp}}},
+		{Checks: StatusChecks{{Name: "lint"}, {Name: "lint"}}},
+	} {
+		rs := RulesetConfig{Type: RulesetTypeBranch, Enforcement: RulesetEnforcementActive, Include: RefPatterns{"main"}, Rules: RulesetRulesConfig{StatusChecks: &s}}
+		if err := rs.Validate(); err == nil {
+			t.Errorf("expected Validate error for %+v", s)
+		}
+	}
+}
