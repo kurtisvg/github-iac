@@ -3,6 +3,7 @@
   "packages": {
     ".": {
       "release-type": "simple",
+      "initial-version": "0.1.0",
       "version-file": "internal/version/version.txt",
       "draft": true,
       "bump-minor-pre-major": true,
