@@ -1,0 +1,26 @@
+name: gh-iac
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: validate .github/config.yaml
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: kurtisvg/github-iac@dff3baa021e7ce6b63514bed82a0e739e44bef40 # v0.1.0
+      - name: Lint config
+        run: gh-iac lint
