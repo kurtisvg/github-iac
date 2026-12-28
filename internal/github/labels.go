@@ -248,6 +248,29 @@ func (c *Client) applyLabels(ctx context.Context, ops []labelOp) error {
 	return nil
 }
 
+func (c *Client) exportLabels(ctx context.Context) (*config.LabelsConfig, error) {
+	liveByLower, err := c.fetchLabels(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	keys := slices.Sorted(maps.Keys(liveByLower))
+	out := make(config.LabelsConfig, len(liveByLower))
+	for _, k := range keys {
+		l := liveByLower[k]
+		desc, err := config.ParseLabelDescription(l.description)
+		if err != nil {
+			return nil, fmt.Errorf("export %s: labels.%q.description: %w", c.repo, l.name, err)
+		}
+		lc := config.LabelConfig{Color: l.color}
+		if desc != "" {
+			lc.Description = &desc
+		}
+		out[string(l.name)] = lc
+	}
+	return &out, nil
+}
+
 func verifyLabelResponse(method, path string, op labelOp, got labelResponse) error {
 	actual, err := parseLabel(got)
 	if err != nil {
