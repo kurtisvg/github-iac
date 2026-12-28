@@ -165,7 +165,7 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 				_, _ = w.Write([]byte(`{}`))
 				return
 			}
-			if r.URL.Path == "/repos/kurtisvg/github-iac/labels" {
+			if r.URL.Path == "/repos/kurtisvg/github-iac/labels" || r.URL.Path == "/repos/kurtisvg/github-iac/rulesets" {
 				_, _ = w.Write([]byte(`[]`))
 				return
 			}
@@ -227,7 +227,7 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 						_, _ = w.Write([]byte(`{}`))
 						return
 					}
-					if r.URL.Path == "/repos/kurtisvg/github-iac/labels" {
+					if r.URL.Path == "/repos/kurtisvg/github-iac/labels" || r.URL.Path == "/repos/kurtisvg/github-iac/rulesets" {
 						_, _ = w.Write([]byte(`[]`))
 						return
 					}

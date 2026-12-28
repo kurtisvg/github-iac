@@ -62,6 +62,8 @@ type ChangeSet struct {
 	actionsPatch   *workflowPermissions
 	desiredActions *config.ActionsConfig
 	labelOps       []labelOp
+	rulesetOps     []rulesetOp
+	rulesetLiveIDs []int64
 }
 
 // Empty reports whether no changes are planned.
@@ -117,6 +119,15 @@ func (c *Client) Plan(ctx context.Context, cfg config.Config) (ChangeSet, error)
 		}
 		cs.Changes = append(cs.Changes, labelChanges...)
 		cs.labelOps = labelOps
+	}
+	if cfg.Rulesets != nil {
+		rulesetChanges, rulesetOps, liveIDs, err := c.planRulesets(ctx, *cfg.Rulesets)
+		if err != nil {
+			return ChangeSet{}, err
+		}
+		cs.Changes = append(cs.Changes, rulesetChanges...)
+		cs.rulesetOps = rulesetOps
+		cs.rulesetLiveIDs = liveIDs
 	}
 	return cs, nil
 }
