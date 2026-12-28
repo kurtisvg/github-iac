@@ -466,3 +466,137 @@ func TestBooleanBranchRulesetRules(t *testing.T) {
 		}
 	})
 }
+
+func TestPullRequestRulesetRule(t *testing.T) {
+	t.Parallel()
+	repo := Repo{Owner: "kurtisvg", Name: "ahh"}
+
+	t.Run("plans, carries forward optional fields on PUT, applies, and exports", func(t *testing.T) {
+		t.Parallel()
+		var live rulesetResponse
+		_ = json.Unmarshal([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[{"type":"pull_request","parameters":{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"require_extra_approval_for_unattributed_changes":true,"allowed_merge_methods":["rebase","squash"]}}]}`), &live)
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/labels":
+				_, _ = w.Write([]byte(`[]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"}]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				_ = json.NewEncoder(w).Encode(live)
+			case r.Method == http.MethodPut && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				var req rulesetResponse
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &req)
+				req.ID = 1
+				req.SourceType = "Repository"
+				live = req
+				_ = json.NewEncoder(w).Encode(live)
+			}
+		}))
+		defer srv.Close()
+
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+		// Order-insensitive merge methods and omitted optional fields produce no diff.
+		sameMethods := config.MergeMethods{config.MergeMethodSquash, config.MergeMethodRebase}
+		same := config.Rulesets{
+			"main": {
+				Type:        config.RulesetTypeBranch,
+				Enforcement: config.RulesetEnforcementActive,
+				Include:     config.RefPatterns{"~DEFAULT_BRANCH"},
+				Rules:       config.RulesetRulesConfig{PullRequest: &config.PullRequestRuleConfig{AllowedMergeMethods: &sameMethods}},
+			},
+		}
+		if cs, err := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &same}); err != nil || !cs.Empty() {
+			t.Fatalf("expected empty plan, got (%+v, %v)", cs.Changes, err)
+		}
+
+		// Updating required_approvals with optional fields omitted carries live optional fields forward.
+		upd := config.Rulesets{
+			"main": {
+				Type:        config.RulesetTypeBranch,
+				Enforcement: config.RulesetEnforcementActive,
+				Include:     config.RefPatterns{"~DEFAULT_BRANCH"},
+				Rules: config.RulesetRulesConfig{
+					PullRequest: &config.PullRequestRuleConfig{
+						RequiredApprovals:             1,
+						DismissStaleReviews:           true,
+						RequireCodeOwnerReview:        true,
+						RequireLastPushApproval:       true,
+						RequireConversationResolution: true,
+					},
+				},
+			},
+		}
+		cs, err := c.Plan(context.Background(), config.Config{Version: 1, Rulesets: &upd})
+		if err != nil || len(cs.Changes) != 1 {
+			t.Fatalf("Plan = (%+v, %v)", cs.Changes, err)
+		}
+		if err := c.Apply(context.Background(), cs); err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+		exported, err := c.Export(context.Background())
+		if err != nil {
+			t.Fatalf("Export failed: %v", err)
+		}
+		gotPR := (*exported.Rulesets)["main"].Rules.PullRequest
+		if gotPR == nil || gotPR.RequiredApprovals != 1 ||
+			gotPR.RequireExtraApprovalForUnattributedChanges == nil || !*gotPR.RequireExtraApprovalForUnattributedChanges ||
+			gotPR.AllowedMergeMethods == nil || len(*gotPR.AllowedMergeMethods) != 2 {
+			t.Fatalf("carried-forward fields lost after Apply/Export: %+v", gotPR)
+		}
+		raw, _ := config.Marshal(exported)
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\n%s", err, raw)
+		}
+		if after, err := c.Plan(context.Background(), reparsed); err != nil || !after.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", after, err)
+		}
+
+		// Diff added, removed, and optional field updates.
+		extraFalse := config.Bool(false)
+		squashOnly := config.MergeMethods{config.MergeMethodSquash}
+		if s, ch := diffRuleset(config.RulesetConfig{}, upd["main"]); !ch || !strings.Contains(s, "pull_request (added)") {
+			t.Errorf("added diff = (%q, %t)", s, ch)
+		}
+		if s, ch := diffRuleset(upd["main"], config.RulesetConfig{}); !ch || !strings.Contains(s, "pull_request (removed)") {
+			t.Errorf("removed diff = (%q, %t)", s, ch)
+		}
+		wantOpt := (*exported.Rulesets)["main"]
+		prCopy := *wantOpt.Rules.PullRequest
+		prCopy.RequireExtraApprovalForUnattributedChanges = &extraFalse
+		prCopy.AllowedMergeMethods = &squashOnly
+		wantOpt.Rules.PullRequest = &prCopy
+		if s, ch := diffRuleset((*exported.Rulesets)["main"], wantOpt); !ch ||
+			!strings.Contains(s, "require_extra_approval_for_unattributed_changes") ||
+			!strings.Contains(s, "allowed_merge_methods -> [squash]") {
+			t.Errorf("optional diff = (%q, %t)", s, ch)
+		}
+	})
+
+	t.Run("fails closed on invalid or unmodeled live pull_request parameters", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ params, want string }{
+			{`null`, "omitted parameters"},
+			{`{"unknown":true}`, "unsupported pull_request parameters"},
+			{`{"required_approving_review_count":0}`, "omitted required parameters"},
+			{`{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"required_reviewers":[{"reviewer":{"id":1}}]}`, "required_reviewers"},
+			{`{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"automatic_copilot_code_review_enabled":true}`, "automatic_copilot_code_review_enabled"},
+			{`{"required_approving_review_count":11,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false}`, "between 0 and 10"},
+			{`{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"allowed_merge_methods":["fast-forward"]}`, "invalid merge method"},
+			{`{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"allowed_merge_methods":[]}`, "at least one merge method"},
+		} {
+			raw := `{"name":"m","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"pull_request","parameters":` + tc.params + `}]}`
+			var resp rulesetResponse
+			_ = json.Unmarshal([]byte(raw), &resp)
+			if _, err := parseRuleset(resp); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parse %s: got %v, want %q", tc.want, err, tc.want)
+			}
+		}
+	})
+}
