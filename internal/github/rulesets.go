@@ -312,6 +312,12 @@ func parseBranchRules(name string, raw []ruleResponse) (config.RulesetRulesConfi
 			case "required_linear_history":
 				out.RequireLinearHistory = true
 			}
+		case "pull_request":
+			pr, err := parsePullRequestRule(name, r.Parameters)
+			if err != nil {
+				return config.RulesetRulesConfig{}, err
+			}
+			out.PullRequest = pr
 		default:
 			return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: unsupported rule type %q", name, r.Type)
 		}
@@ -397,12 +403,13 @@ func (c *Client) planRulesets(ctx context.Context, desired config.Rulesets) ([]C
 			continue
 		}
 		if summary, changed := diffRuleset(existing.cfg, want); changed {
-			payload, err := encodeRuleset(name, want)
+			effective := carryForwardOptionalPR(existing.cfg, want)
+			payload, err := encodeRuleset(name, effective)
 			if err != nil {
 				return nil, nil, nil, err
 			}
 			changes = append(changes, Change{Resource: "ruleset", Name: name, Kind: ChangeUpdate, Summary: summary})
-			ops = append(ops, rulesetOp{kind: ChangeUpdate, id: existing.id, name: name, desired: want, payload: payload})
+			ops = append(ops, rulesetOp{kind: ChangeUpdate, id: existing.id, name: name, desired: effective, payload: payload})
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(live)) {
@@ -438,6 +445,7 @@ func diffRuleset(live, want config.RulesetConfig) (string, bool) {
 	if live.Rules.RequireLinearHistory != want.Rules.RequireLinearHistory {
 		diffs = append(diffs, fmt.Sprintf("require_linear_history %t -> %t", live.Rules.RequireLinearHistory, want.Rules.RequireLinearHistory))
 	}
+	diffs = append(diffs, diffPullRequestRule(live.Rules.PullRequest, want.Rules.PullRequest)...)
 	return strings.Join(diffs, ", "), len(diffs) > 0
 }
 
@@ -480,6 +488,13 @@ func encodeRuleset(name string, cfg config.RulesetConfig) (rulesetResponse, erro
 	}
 	if cfg.Rules.RequireLinearHistory {
 		rules = append(rules, ruleResponse{Type: "required_linear_history"})
+	}
+	if cfg.Rules.PullRequest != nil {
+		rule, err := encodePullRequestRule(cfg.Rules.PullRequest)
+		if err != nil {
+			return rulesetResponse{}, fmt.Errorf("encode ruleset %q pull_request: %w", name, err)
+		}
+		rules = append(rules, rule)
 	}
 	return rulesetResponse{
 		Name:         name,
