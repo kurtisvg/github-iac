@@ -27,10 +27,22 @@ type RulesetConfig struct {
 
 // RulesetRulesConfig holds the rules enforced by a branch ruleset.
 type RulesetRulesConfig struct {
-	RestrictCreate       Bool `yaml:"restrict_create,omitempty"`
-	RestrictDelete       Bool `yaml:"restrict_delete,omitempty"`
-	RestrictForcePush    Bool `yaml:"restrict_force_push,omitempty"`
-	RequireLinearHistory Bool `yaml:"require_linear_history,omitempty"`
+	RestrictCreate       Bool                   `yaml:"restrict_create,omitempty"`
+	RestrictDelete       Bool                   `yaml:"restrict_delete,omitempty"`
+	RestrictForcePush    Bool                   `yaml:"restrict_force_push,omitempty"`
+	RequireLinearHistory Bool                   `yaml:"require_linear_history,omitempty"`
+	PullRequest          *PullRequestRuleConfig `yaml:"pull_request,omitempty"`
+}
+
+// PullRequestRuleConfig configures GitHub's "Require a pull request before merging" rule.
+type PullRequestRuleConfig struct {
+	RequiredApprovals                          ApprovalCount `yaml:"required_approvals,omitempty"`
+	DismissStaleReviews                        Bool          `yaml:"dismiss_stale_reviews,omitempty"`
+	RequireCodeOwnerReview                     Bool          `yaml:"require_code_owner_review,omitempty"`
+	RequireLastPushApproval                    Bool          `yaml:"require_last_push_approval,omitempty"`
+	RequireConversationResolution              Bool          `yaml:"require_conversation_resolution,omitempty"`
+	RequireExtraApprovalForUnattributedChanges *Bool         `yaml:"require_extra_approval_for_unattributed_changes,omitempty"`
+	AllowedMergeMethods                        *MergeMethods `yaml:"allowed_merge_methods,omitempty"`
 }
 
 // UnmarshalYAML strictly decodes and validates rulesets with exact line marks.
@@ -146,7 +158,38 @@ func (r RulesetConfig) Validate() error {
 	if err := validateBranchRefs(r.Include); err != nil {
 		return err
 	}
-	return validateBranchRefs(r.Exclude)
+	if err := validateBranchRefs(r.Exclude); err != nil {
+		return err
+	}
+	if r.Rules.PullRequest != nil {
+		if err := r.Rules.PullRequest.Validate(); err != nil {
+			return fmt.Errorf("rules.pull_request: %w", err)
+		}
+	}
+	return nil
+}
+
+// Validate checks invariants on a PullRequestRuleConfig.
+func (p PullRequestRuleConfig) Validate() error {
+	if _, err := ParseApprovalCount(int(p.RequiredApprovals)); err != nil {
+		return err
+	}
+	if p.AllowedMergeMethods != nil {
+		if len(*p.AllowedMergeMethods) == 0 {
+			return errors.New("allowed_merge_methods must contain at least one merge method")
+		}
+		seen := make(map[MergeMethod]bool, len(*p.AllowedMergeMethods))
+		for _, m := range *p.AllowedMergeMethods {
+			if _, err := ParseMergeMethod(m.value); err != nil {
+				return err
+			}
+			if seen[m] {
+				return fmt.Errorf("duplicate merge method %q", m)
+			}
+			seen[m] = true
+		}
+	}
+	return nil
 }
 
 // ValidateRulesetName checks that a ruleset name is safe and within GitHub's length limit.

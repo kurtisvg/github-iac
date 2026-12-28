@@ -175,3 +175,97 @@ rulesets:
 		})
 	}
 }
+
+func TestParsePullRequestRulesetRule(t *testing.T) {
+	t.Parallel()
+
+	input := `version: 1
+rulesets:
+  main:
+    type: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    rules:
+      pull_request:
+        required_approvals: 0
+        dismiss_stale_reviews: false
+        require_code_owner_review: true
+        require_last_push_approval: false
+        require_conversation_resolution: true
+        require_extra_approval_for_unattributed_changes: true
+        allowed_merge_methods: [squash, rebase]
+  minimal:
+    type: branch
+    enforcement: active
+    include: [main]
+    rules:
+      pull_request: {}
+`
+	cfg, err := Parse(".github/config.yaml", []byte(input))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	pr := (*cfg.Rulesets)["main"].Rules.PullRequest
+	if pr == nil || pr.RequiredApprovals != 0 || !pr.RequireCodeOwnerReview || !pr.RequireConversationResolution ||
+		pr.RequireExtraApprovalForUnattributedChanges == nil || !*pr.RequireExtraApprovalForUnattributedChanges ||
+		pr.AllowedMergeMethods == nil || len(*pr.AllowedMergeMethods) != 2 {
+		t.Fatalf("unexpected pull_request config: %+v", pr)
+	}
+	if (*cfg.Rulesets)["minimal"].Rules.PullRequest == nil {
+		t.Fatal("expected minimal pull_request block to be non-nil")
+	}
+	raw, err := Marshal(cfg)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	for _, omitted := range []string{"required_approvals:", "dismiss_stale_reviews:", "require_last_push_approval:"} {
+		if strings.Contains(string(raw), omitted) {
+			t.Fatalf("expected default %s to be omitted on marshal:\n%s", omitted, raw)
+		}
+	}
+	if _, err := Parse(".github/config.yaml", raw); err != nil {
+		t.Fatalf("re-parse failed: %v\n%s", err, raw)
+	}
+
+	for _, tc := range []struct {
+		name, input, want string
+		line              int
+	}{
+		{"approvals negative", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        required_approvals: -1\n", "between 0 and 10", 9},
+		{"approvals > 10", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        required_approvals: 11\n", "between 0 and 10", 9},
+		{"approvals string", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        required_approvals: \"1\"\n", "must be an integer", 9},
+		{"approvals overflow", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        required_approvals: 99999999999999999999999999999\n", "must be an integer", 9},
+		{"pull_request null", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request: null\n", "must not be null", 8},
+		{"merge methods not list", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        allowed_merge_methods: squash\n", "must be a list", 9},
+		{"merge methods empty", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        allowed_merge_methods: []\n", "at least one merge method", 9},
+		{"merge method bad", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        allowed_merge_methods: [fast-forward]\n", "invalid merge method", 9},
+		{"merge method non-string", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        allowed_merge_methods:\n          - merge\n          - 123\n", "must be a string", 11},
+		{"merge method dup alias", "version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      pull_request:\n        allowed_merge_methods:\n          - &mm merge\n          - *mm\n", "duplicate merge method", 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Parse(".github/config.yaml", []byte(tc.input))
+			var valErrs ValidationErrors
+			if !errors.As(err, &valErrs) || len(valErrs) == 0 || valErrs[0].Line != tc.line || !strings.Contains(valErrs.Error(), tc.want) {
+				t.Fatalf("got %v, want %q on line %d", err, tc.want, tc.line)
+			}
+		})
+	}
+
+	// Direct Validate and MarshalText checks.
+	var zeroMM MergeMethod
+	if _, err := zeroMM.MarshalText(); err == nil {
+		t.Fatal("expected error marshaling zero MergeMethod")
+	}
+	for _, pr := range []PullRequestRuleConfig{
+		{RequiredApprovals: 11},
+		{AllowedMergeMethods: &MergeMethods{}},
+		{AllowedMergeMethods: &MergeMethods{{value: "bogus"}}},
+		{AllowedMergeMethods: &MergeMethods{MergeMethodMerge, MergeMethodMerge}},
+	} {
+		rs := RulesetConfig{Type: RulesetTypeBranch, Enforcement: RulesetEnforcementActive, Include: RefPatterns{"main"}, Rules: RulesetRulesConfig{PullRequest: &pr}}
+		if err := rs.Validate(); err == nil {
+			t.Errorf("expected Validate error for %+v", pr)
+		}
+	}
+}
