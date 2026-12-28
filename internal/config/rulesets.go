@@ -26,7 +26,12 @@ type RulesetConfig struct {
 }
 
 // RulesetRulesConfig holds the rules enforced by a branch ruleset.
-type RulesetRulesConfig struct{}
+type RulesetRulesConfig struct {
+	RestrictCreate       Bool `yaml:"restrict_create,omitempty"`
+	RestrictDelete       Bool `yaml:"restrict_delete,omitempty"`
+	RestrictForcePush    Bool `yaml:"restrict_force_push,omitempty"`
+	RequireLinearHistory Bool `yaml:"require_linear_history,omitempty"`
+}
 
 // UnmarshalYAML strictly decodes and validates rulesets with exact line marks.
 func (rs *Rulesets) UnmarshalYAML(n *yaml.Node) error {
