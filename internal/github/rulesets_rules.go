@@ -1,8 +1,11 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -172,4 +175,162 @@ func joinMergeMethods(ms config.MergeMethods) string {
 		out[i] = m.String()
 	}
 	return strings.Join(out, ", ")
+}
+
+type statusChecksParamsResponse struct {
+	StrictRequiredStatusChecksPolicy *bool                     `json:"strict_required_status_checks_policy"`
+	DoNotEnforceOnCreate             *bool                     `json:"do_not_enforce_on_create,omitempty"`
+	RequiredStatusChecks             []statusCheckItemResponse `json:"required_status_checks"`
+}
+
+type statusCheckItemResponse struct {
+	Context       string `json:"context"`
+	IntegrationID *int64 `json:"integration_id,omitempty"`
+}
+
+type githubAppResponse struct {
+	ID   int64  `json:"id"`
+	Slug string `json:"slug"`
+}
+
+func (c *Client) resolveAppSlug(ctx context.Context, slug string, cache map[string]int64) (int64, error) {
+	if id, ok := cache[slug]; ok {
+		return id, nil
+	}
+	path := "/apps/" + url.PathEscape(slug)
+	resp, err := requestJSON[githubAppResponse](ctx, c, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("resolve GitHub App %q: %w", slug, err)
+	}
+	if resp.ID <= 0 || resp.Slug != slug {
+		return 0, fmt.Errorf("resolve GitHub App %q: unexpected response (%d, %q)", slug, resp.ID, resp.Slug)
+	}
+	cache[slug] = resp.ID
+	return resp.ID, nil
+}
+
+func (c *Client) resolveRulesetApps(ctx context.Context, name string, cfg config.RulesetConfig, cache map[string]int64) (config.RulesetConfig, error) {
+	if cfg.Rules.StatusChecks == nil {
+		return cfg, nil
+	}
+	sc := *cfg.Rules.StatusChecks
+	checks := make(config.StatusChecks, len(sc.Checks))
+	for i, item := range sc.Checks {
+		if item.App != nil && item.App.ID() == 0 {
+			id, err := c.resolveAppSlug(ctx, item.App.Slug(), cache)
+			if err != nil {
+				return config.RulesetConfig{}, fmt.Errorf("ruleset %q: %w", name, err)
+			}
+			resolved, err := config.ParseStatusAppID(id)
+			if err != nil {
+				return config.RulesetConfig{}, fmt.Errorf("ruleset %q: %w", name, err)
+			}
+			item.App = &resolved
+		}
+		checks[i] = item
+	}
+	sc.Checks = checks
+	if err := sc.Validate(); err != nil {
+		return config.RulesetConfig{}, fmt.Errorf("ruleset %q: rules.status_checks: %w", name, err)
+	}
+	cfg.Rules.StatusChecks = &sc
+	return cfg, nil
+}
+
+func parseStatusChecksRule(name string, raw json.RawMessage) (*config.StatusChecksRuleConfig, error) {
+	if !hasNonNullJSON(raw) {
+		return nil, fmt.Errorf("ruleset %q: required_status_checks rule omitted parameters", name)
+	}
+	var p statusChecksParamsResponse
+	if err := decodeStrictJSON(raw, &p); err != nil {
+		return nil, fmt.Errorf("ruleset %q: unsupported required_status_checks parameters: %w", name, err)
+	}
+	if p.StrictRequiredStatusChecksPolicy == nil {
+		return nil, fmt.Errorf("ruleset %q: required_status_checks omitted strict_required_status_checks_policy", name)
+	}
+	if p.DoNotEnforceOnCreate != nil && *p.DoNotEnforceOnCreate {
+		return nil, fmt.Errorf("ruleset %q: unsupported required_status_checks.do_not_enforce_on_create", name)
+	}
+	checks := make(config.StatusChecks, 0, len(p.RequiredStatusChecks))
+	for _, item := range p.RequiredStatusChecks {
+		sc := config.StatusCheck{Name: item.Context}
+		if item.IntegrationID != nil {
+			app, err := config.ParseStatusAppID(*item.IntegrationID)
+			if err != nil {
+				return nil, fmt.Errorf("ruleset %q: status check %q: %w", name, item.Context, err)
+			}
+			sc.App = &app
+		}
+		checks = append(checks, sc)
+	}
+	out := &config.StatusChecksRuleConfig{
+		RequireUpToDate: config.Bool(*p.StrictRequiredStatusChecksPolicy),
+		Checks:          checks,
+	}
+	if err := out.Validate(); err != nil {
+		return nil, fmt.Errorf("ruleset %q: required_status_checks: %w", name, err)
+	}
+	return out, nil
+}
+
+func encodeStatusChecksRule(sc *config.StatusChecksRuleConfig) (ruleResponse, error) {
+	strict := bool(sc.RequireUpToDate)
+	doNotEnforce := false
+	items := make([]statusCheckItemResponse, len(sc.Checks))
+	for i, c := range sc.Checks {
+		item := statusCheckItemResponse{Context: c.Name}
+		if c.App != nil {
+			id := c.App.ID()
+			if id <= 0 {
+				return ruleResponse{}, fmt.Errorf("status check %q has unresolved app %q", c.Name, c.App.Slug())
+			}
+			item.IntegrationID = &id
+		}
+		items[i] = item
+	}
+	raw, err := json.Marshal(statusChecksParamsResponse{
+		StrictRequiredStatusChecksPolicy: &strict,
+		DoNotEnforceOnCreate:             &doNotEnforce,
+		RequiredStatusChecks:             items,
+	})
+	if err != nil {
+		return ruleResponse{}, err
+	}
+	return ruleResponse{Type: "required_status_checks", Parameters: raw}, nil
+}
+
+func diffStatusChecksRule(live, want *config.StatusChecksRuleConfig) []string {
+	if live == nil && want == nil {
+		return nil
+	}
+	if live == nil {
+		return []string{"status_checks (added)"}
+	}
+	if want == nil {
+		return []string{"status_checks (removed)"}
+	}
+	var diffs []string
+	if live.RequireUpToDate != want.RequireUpToDate {
+		diffs = append(diffs, fmt.Sprintf("status_checks.require_up_to_date %t -> %t", live.RequireUpToDate, want.RequireUpToDate))
+	}
+	if !statusChecksEqual(live.Checks, want.Checks) {
+		diffs = append(diffs, "status_checks.checks")
+	}
+	return diffs
+}
+
+func statusChecksEqual(a, b config.StatusChecks) bool {
+	norm := func(cs config.StatusChecks) []string {
+		out := make([]string, len(cs))
+		for i, c := range cs {
+			if c.App == nil {
+				out[i] = c.Name + "\x00"
+			} else {
+				out[i] = fmt.Sprintf("%s\x00%d", c.Name, c.App.ID())
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(norm(a), norm(b))
 }

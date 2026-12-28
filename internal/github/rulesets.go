@@ -318,6 +318,12 @@ func parseBranchRules(name string, raw []ruleResponse) (config.RulesetRulesConfi
 				return config.RulesetRulesConfig{}, err
 			}
 			out.PullRequest = pr
+		case "required_status_checks":
+			sc, err := parseStatusChecksRule(name, r.Parameters)
+			if err != nil {
+				return config.RulesetRulesConfig{}, err
+			}
+			out.StatusChecks = sc
 		default:
 			return config.RulesetRulesConfig{}, fmt.Errorf("ruleset %q: unsupported rule type %q", name, r.Type)
 		}
@@ -371,6 +377,8 @@ func decodeStrictJSON(raw json.RawMessage, dst any) error {
 }
 
 func (c *Client) planRulesets(ctx context.Context, desired config.Rulesets) ([]Change, []rulesetOp, []int64, error) {
+	resolved := make(config.Rulesets, len(desired))
+	appCache := map[string]int64{}
 	for _, name := range slices.Sorted(maps.Keys(desired)) {
 		if err := config.ValidateRulesetName(name); err != nil {
 			return nil, nil, nil, err
@@ -378,6 +386,11 @@ func (c *Client) planRulesets(ctx context.Context, desired config.Rulesets) ([]C
 		if err := desired[name].Validate(); err != nil {
 			return nil, nil, nil, fmt.Errorf("ruleset %q: %w", name, err)
 		}
+		cfg, err := c.resolveRulesetApps(ctx, name, desired[name], appCache)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		resolved[name] = cfg
 	}
 	live, err := c.fetchRulesets(ctx)
 	if err != nil {
@@ -390,8 +403,8 @@ func (c *Client) planRulesets(ctx context.Context, desired config.Rulesets) ([]C
 
 	var changes []Change
 	var ops []rulesetOp
-	for _, name := range slices.Sorted(maps.Keys(desired)) {
-		want := desired[name]
+	for _, name := range slices.Sorted(maps.Keys(resolved)) {
+		want := resolved[name]
 		existing, ok := live[name]
 		if !ok {
 			payload, err := encodeRuleset(name, want)
@@ -446,6 +459,7 @@ func diffRuleset(live, want config.RulesetConfig) (string, bool) {
 		diffs = append(diffs, fmt.Sprintf("require_linear_history %t -> %t", live.Rules.RequireLinearHistory, want.Rules.RequireLinearHistory))
 	}
 	diffs = append(diffs, diffPullRequestRule(live.Rules.PullRequest, want.Rules.PullRequest)...)
+	diffs = append(diffs, diffStatusChecksRule(live.Rules.StatusChecks, want.Rules.StatusChecks)...)
 	return strings.Join(diffs, ", "), len(diffs) > 0
 }
 
@@ -493,6 +507,13 @@ func encodeRuleset(name string, cfg config.RulesetConfig) (rulesetResponse, erro
 		rule, err := encodePullRequestRule(cfg.Rules.PullRequest)
 		if err != nil {
 			return rulesetResponse{}, fmt.Errorf("encode ruleset %q pull_request: %w", name, err)
+		}
+		rules = append(rules, rule)
+	}
+	if cfg.Rules.StatusChecks != nil {
+		rule, err := encodeStatusChecksRule(cfg.Rules.StatusChecks)
+		if err != nil {
+			return rulesetResponse{}, fmt.Errorf("encode ruleset %q status_checks: %w", name, err)
 		}
 		rules = append(rules, rule)
 	}

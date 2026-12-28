@@ -600,3 +600,204 @@ func TestPullRequestRulesetRule(t *testing.T) {
 		}
 	})
 }
+
+func TestStatusChecksRulesetRule(t *testing.T) {
+	t.Parallel()
+	repo := Repo{Owner: "kurtisvg", Name: "ahh"}
+
+	t.Run("resolves app slugs with caching, plans, applies, and exports full ruleset", func(t *testing.T) {
+		t.Parallel()
+		var appLookups int
+		var live rulesetResponse
+		_ = json.Unmarshal([]byte(`{"id":1,"name":"main","source_type":"Repository","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"required_linear_history"},{"type":"pull_request","parameters":{"required_approving_review_count":0,"dismiss_stale_reviews_on_push":false,"require_code_owner_review":false,"require_last_push_approval":false,"required_review_thread_resolution":false,"require_extra_approval_for_unattributed_changes":true,"allowed_merge_methods":["merge","squash","rebase"]}},{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":false,"do_not_enforce_on_create":false,"required_status_checks":[{"context":"lint","integration_id":15368},{"context":"test","integration_id":15368}]}}]}`), &live)
+
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/apps/codecov":
+				appLookups++
+				_, _ = w.Write([]byte(`{"id":254,"slug":"codecov"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/labels":
+				_, _ = w.Write([]byte(`[]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets":
+				_, _ = w.Write([]byte(`[{"id":1,"name":"main","target":"branch","source_type":"Repository"}]`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				_ = json.NewEncoder(w).Encode(live)
+			case r.Method == http.MethodPut && r.URL.Path == "/repos/kurtisvg/ahh/rulesets/1":
+				var req rulesetResponse
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &req)
+				req.ID = 1
+				req.SourceType = "Repository"
+				live = req
+				_ = json.NewEncoder(w).Encode(live)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			}
+		}))
+		defer srv.Close()
+
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+		// Exporting live emits well-known github-actions slug and round-trips with zero diff.
+		exported, err := c.Export(context.Background())
+		if err != nil {
+			t.Fatalf("Export failed: %v", err)
+		}
+		raw, err := config.Marshal(exported)
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		if !strings.Contains(string(raw), "app: github-actions") {
+			t.Fatalf("expected exported YAML to use github-actions slug:\n%s", raw)
+		}
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v\n%s", err, raw)
+		}
+		if cs, err := c.Plan(context.Background(), reparsed); err != nil || !cs.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", cs.Changes, err)
+		}
+
+		// Update with two codecov checks (should only hit /apps/codecov once), renovate, and an any-source check.
+		desiredYAML := `version: 1
+rulesets:
+  main:
+    type: branch
+    enforcement: active
+    include: [~DEFAULT_BRANCH]
+    rules:
+      restrict_delete: true
+      restrict_force_push: true
+      require_linear_history: true
+      pull_request: {}
+      status_checks:
+        require_up_to_date: true
+        checks:
+          - name: lint
+            app: github-actions
+          - name: deps
+            app: renovate
+          - name: cov/project
+            app: codecov
+          - name: cov/patch
+            app: codecov
+          - legacy-check
+`
+		desiredCfg, err := config.Parse(".github/config.yaml", []byte(desiredYAML))
+		if err != nil {
+			t.Fatalf("Parse desired failed: %v", err)
+		}
+		cs, err := c.Plan(context.Background(), desiredCfg)
+		if err != nil || len(cs.Changes) != 1 || appLookups != 1 {
+			t.Fatalf("Plan = (%+v, %v) lookups=%d", cs.Changes, err, appLookups)
+		}
+		if !strings.Contains(cs.Changes[0].Summary, "status_checks.require_up_to_date false -> true") ||
+			!strings.Contains(cs.Changes[0].Summary, "status_checks.checks") {
+			t.Errorf("unexpected summary: %q", cs.Changes[0].Summary)
+		}
+		if err := c.Apply(context.Background(), cs); err != nil {
+			t.Fatalf("Apply failed: %v", err)
+		}
+
+		// Re-export emits github-actions, renovate, numeric 254 for codecov, and plain legacy-check.
+		afterExport, err := c.Export(context.Background())
+		if err != nil {
+			t.Fatalf("re-Export failed: %v", err)
+		}
+		afterRaw, _ := config.Marshal(afterExport)
+		for _, want := range []string{"app: github-actions", "app: renovate", "app: 254", "- legacy-check"} {
+			if !strings.Contains(string(afterRaw), want) {
+				t.Errorf("re-exported YAML missing %q:\n%s", want, afterRaw)
+			}
+		}
+		afterCfg, err := config.Parse(".github/config.yaml", afterRaw)
+		if err != nil {
+			t.Fatalf("re-Parse failed: %v", err)
+		}
+		if afterCS, err := c.Plan(context.Background(), afterCfg); err != nil || !afterCS.Empty() {
+			t.Fatalf("Plan(Export(live)) after apply = (%+v, %v)", afterCS.Changes, err)
+		}
+		// Order-insensitive re-plan with original codecov slug produces no diff.
+		if slugCS, err := c.Plan(context.Background(), desiredCfg); err != nil || !slugCS.Empty() {
+			t.Fatalf("Plan(slug config) after apply = (%+v, %v)", slugCS.Changes, err)
+		}
+
+		// Diff added/removed.
+		wantSC := (*afterExport.Rulesets)["main"]
+		if s, ch := diffRuleset(config.RulesetConfig{}, wantSC); !ch || !strings.Contains(s, "status_checks (added)") {
+			t.Errorf("added diff = (%q, %t)", s, ch)
+		}
+		if s, ch := diffRuleset(wantSC, config.RulesetConfig{}); !ch || !strings.Contains(s, "status_checks (removed)") {
+			t.Errorf("removed diff = (%q, %t)", s, ch)
+		}
+	})
+
+	t.Run("fails closed on app lookup errors, post-resolution duplicates, and invalid live payloads", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/apps/codecov":
+				_, _ = w.Write([]byte(`{"id":254,"slug":"codecov"}`))
+			case "/apps/wrong-slug":
+				_, _ = w.Write([]byte(`{"id":99,"slug":"other"}`))
+			case "/apps/missing":
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+			}
+		}))
+		defer srv.Close()
+		c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+
+		for _, tc := range []struct{ yaml, want string }{
+			{
+				"version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - {name: cov, app: codecov}\n          - {name: cov, app: 254}\n",
+				"duplicate status check",
+			},
+			{
+				"version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - {name: cov, app: wrong-slug}\n",
+				"unexpected response",
+			},
+			{
+				"version: 1\nrulesets:\n  m:\n    type: branch\n    enforcement: active\n    include: [main]\n    rules:\n      status_checks:\n        checks:\n          - {name: cov, app: missing}\n",
+				"Not Found",
+			},
+		} {
+			cfg, err := config.Parse(".github/config.yaml", []byte(tc.yaml))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			if _, err := c.Plan(context.Background(), cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Plan(%s): got %v, want %q", tc.want, err, tc.want)
+			}
+		}
+
+		// Encode fails closed if an unresolved slug reaches encodeStatusChecksRule directly.
+		unresolved, _ := config.ParseStatusAppSlug("codecov")
+		if _, err := encodeStatusChecksRule(&config.StatusChecksRuleConfig{
+			Checks: config.StatusChecks{{Name: "cov", App: &unresolved}},
+		}); err == nil || !strings.Contains(err.Error(), "unresolved app") {
+			t.Fatalf("encode unresolved got %v", err)
+		}
+
+		for _, tc := range []struct{ params, want string }{
+			{`null`, "omitted parameters"},
+			{`{"unknown":true}`, "unsupported required_status_checks parameters"},
+			{`{"required_status_checks":[{"context":"lint"}]}`, "omitted strict_required_status_checks_policy"},
+			{`{"strict_required_status_checks_policy":false,"do_not_enforce_on_create":true,"required_status_checks":[{"context":"lint"}]}`, "do_not_enforce_on_create"},
+			{`{"strict_required_status_checks_policy":false,"required_status_checks":[]}`, "at least one status check"},
+			{`{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"lint","integration_id":0}]}`, "app ID must be positive"},
+			{`{"strict_required_status_checks_policy":false,"required_status_checks":[{"context":"lint"},{"context":"lint"}]}`, "duplicate status check"},
+		} {
+			raw := `{"name":"m","target":"branch","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"required_status_checks","parameters":` + tc.params + `}]}`
+			var resp rulesetResponse
+			_ = json.Unmarshal([]byte(raw), &resp)
+			if _, err := parseRuleset(resp); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("parse %s: got %v, want %q", tc.want, err, tc.want)
+			}
+		}
+	})
+}
