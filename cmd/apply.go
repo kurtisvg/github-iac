@@ -9,9 +9,10 @@ import (
 )
 
 type applyOptions struct {
-	configPath string
-	repo       string
-	clientOpts []github.Option
+	configPath      string
+	repo            string
+	skipOwnersCheck bool
+	clientOpts      []github.Option
 }
 
 func newApplyCommand(clientOpts ...github.Option) *cobra.Command {
@@ -26,11 +27,17 @@ func newApplyCommand(clientOpts ...github.Option) *cobra.Command {
 	}
 	c.Flags().StringVar(&opts.configPath, "config", defaultConfigPath, "Path to config file")
 	c.Flags().StringVar(&opts.repo, "repo", "", "Target repository (owner/name; defaults to GITHUB_REPOSITORY)")
+	c.Flags().BoolVar(
+		&opts.skipOwnersCheck,
+		"dangerous-skip-owners-check",
+		false,
+		"Skip CODEOWNERS check in GitHub Actions (dangerous)",
+	)
 	return c
 }
 
 func runApply(cmd *cobra.Command, opts applyOptions) error {
-	cfg, err := loadConfig(cmd, opts.configPath)
+	cfg, err := loadConfig(cmd, opts.configPath, opts.skipOwnersCheck)
 	if err != nil {
 		return err
 	}
