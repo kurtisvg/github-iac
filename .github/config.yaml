@@ -1,0 +1,94 @@
+version: 1
+repository:
+  description: CLI for managing GitHub repository settings, labels, and rulesets as code
+  homepage: ''
+  topics:
+  - cli
+  - github
+  - go
+  - iac
+  features:
+    issues: true
+    wiki: false
+    projects: false
+  pull_requests:
+    merge_commit: disabled
+    squash_merge: pr_title
+    rebase_merge: false
+    suggest_update: true
+    allow_auto_merge: true
+    delete_branch_on_merge: true
+actions:
+  default_workflow_permissions: read
+  allow_create_and_approve_prs: true
+labels:
+  'autorelease: pending':
+    color: ededed
+    description: Release PR managed by release-please awaiting merge
+  'autorelease: tagged':
+    color: ededed
+    description: Release PR merged and tagged by release-please
+  'priority: p0':
+    color: b60205
+    description: Critical issue to fix immediately
+  'priority: p1':
+    color: d93f0b
+    description: Important issue blocking the next release
+  'priority: p2':
+    color: fbca04
+    description: Moderately important; may not block the next release
+  'priority: p3':
+    color: ffffc7
+    description: Nice-to-have improvement or low-priority fix
+  'status: duplicate':
+    color: cfd3d7
+    description: This issue or pull request already exists
+  'status: help wanted':
+    color: 0e8a16
+    description: Open to contributions from the community
+  'status: waiting for response':
+    color: 8befd7
+    description: Waiting for feedback or clarification from the author
+  'status: wontfix':
+    color: cfd3d7
+    description: Issue we are not planning to fix
+  'type: bug':
+    color: d73a4a
+    description: Error or flaw in code with unintended results
+  'type: cleanup':
+    color: 0075ca
+    description: Internal refactor, code style, or hygiene improvement
+  'type: docs':
+    color: 0075ca
+    description: Improvements or additions to documentation
+  'type: feature request':
+    color: 006b75
+    description: New feature, command, or managed GitHub setting
+  'type: question':
+    color: '5319e7'
+    description: Request for information or clarification
+  'type: security':
+    color: d93f0b
+    description: Security hardening or vulnerability fix
+rulesets:
+  main:
+    type: branch
+    enforcement: active
+    include:
+    - ~DEFAULT_BRANCH
+    rules:
+      restrict_delete: true
+      restrict_force_push: true
+      require_linear_history: true
+      pull_request:
+        require_conversation_resolution: true
+        require_extra_approval_for_unattributed_changes: true
+        allowed_merge_methods:
+        - squash
+      status_checks:
+        require_up_to_date: true
+        checks:
+        - name: lint
+          app: github-actions
+        - name: test
+          app: github-actions

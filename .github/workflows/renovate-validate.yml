@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   validate:
-    name: validate
+    name: validate .github/renovate.json
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
