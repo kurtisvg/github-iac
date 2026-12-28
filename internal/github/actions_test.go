@@ -28,6 +28,8 @@ func TestActionsPlanApplyExport(t *testing.T) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac":
 				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/labels":
+				_, _ = w.Write([]byte(`[]`))
 			case r.Method == http.MethodGet && r.URL.Path == actionsPath:
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"default_workflow_permissions":     livePerm,
@@ -148,6 +150,8 @@ func TestActionsPlanApplyExport(t *testing.T) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac":
 				_, _ = w.Write([]byte(`{"description":"ok"}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/labels":
+				_, _ = w.Write([]byte(`[]`))
 			case r.Method == http.MethodGet && r.URL.Path == actionsPath:
 				if rateLimitRemaining != "" {
 					w.Header().Set("X-RateLimit-Remaining", rateLimitRemaining)

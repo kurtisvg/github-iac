@@ -165,6 +165,10 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 				_, _ = w.Write([]byte(`{}`))
 				return
 			}
+			if r.URL.Path == "/repos/kurtisvg/github-iac/labels" {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
 			if r.Method == http.MethodGet {
 				_, _ = w.Write([]byte(liveJSON))
 				return
@@ -221,6 +225,10 @@ func TestPullRequestsPlanApplyExport(t *testing.T) {
 				c := newClient(t, func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/repos/kurtisvg/github-iac/actions/permissions/workflow" {
 						_, _ = w.Write([]byte(`{}`))
+						return
+					}
+					if r.URL.Path == "/repos/kurtisvg/github-iac/labels" {
+						_, _ = w.Write([]byte(`[]`))
 						return
 					}
 					_, _ = w.Write([]byte(tc.body))

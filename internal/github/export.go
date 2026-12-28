@@ -53,7 +53,12 @@ func (c *Client) Export(ctx context.Context) (config.Config, error) {
 	if err != nil {
 		return config.Config{}, err
 	}
-	return config.Config{Version: 1, Repository: repoCfg, Actions: actionsCfg}, nil
+	labels, err := c.exportLabels(ctx)
+	if err != nil {
+		return config.Config{}, err
+	}
+
+	return config.Config{Version: 1, Repository: repoCfg, Actions: actionsCfg, Labels: labels}, nil
 }
 
 func exportPullRequests(repo Repo, live repoResponse) (*config.PullRequestsConfig, error) {

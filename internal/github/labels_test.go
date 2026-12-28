@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -299,6 +300,114 @@ func TestApplyLabels(t *testing.T) {
 					t.Fatalf("got %v, want %q", err, tc.wantSubstr)
 				}
 			})
+		}
+	})
+}
+
+func TestExportLabelsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	repo := Repo{Owner: "kurtisvg", Name: "github-iac"}
+
+	t.Run("exports paginated labels deterministically and round-trips with zero diff", func(t *testing.T) {
+		t.Parallel()
+		page1 := make([]labelResponse, pageSize)
+		for i := range page1 {
+			desc := "Last"
+			page1[i] = labelResponse{Name: fmt.Sprintf("z-%03d", i), Color: "D73A4A", Description: &desc}
+		}
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/kurtisvg/github-iac":
+				_, _ = w.Write([]byte(`{"description":"CLI","homepage":""}`))
+				return
+			case "/repos/kurtisvg/github-iac/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			if r.URL.Query().Get("page") == "2" {
+				_, _ = w.Write([]byte(`[{"name":"alpha","color":"0075ca","description":null}]`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(page1)
+		}))
+		defer srv.Close()
+
+		c, err := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := c.Export(context.Background())
+		if err != nil {
+			t.Fatalf("Export failed: %v", err)
+		}
+		if cfg.Labels == nil || len(*cfg.Labels) != pageSize+1 {
+			t.Fatalf("exported %d labels, want %d", len(*cfg.Labels), pageSize+1)
+		}
+		raw, err := config.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("Marshal failed: %v", err)
+		}
+		if strings.Index(string(raw), "alpha:") > strings.Index(string(raw), "z-000:") {
+			t.Fatalf("labels not sorted deterministically:\n%s", raw)
+		}
+		reparsed, err := config.Parse(".github/config.yaml", raw)
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		cs, err := c.Plan(context.Background(), reparsed)
+		if err != nil || !cs.Empty() {
+			t.Fatalf("Plan(Export(live)) = (%+v, %v), want empty", cs, err)
+		}
+	})
+
+	t.Run("rejects invalid live labels or API errors on export", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name, labelsJSON, wantSubstr string
+		}{
+			{"invalid name", `[{"name":"..","color":"d73a4a"}]`, "not allowed"},
+			{"duplicate names", `[{"name":"Bug","color":"d73a4a"},{"name":"bug","color":"0075ca"}]`, "duplicate live labels"},
+			{"non-hex preset color", `[{"name":"bug","color":"red"}]`, "invalid hex color"},
+			{"unsafe description", `[{"name":"bug","color":"d73a4a","description":"a\nb"}]`, "control"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/repos/kurtisvg/github-iac":
+						_, _ = w.Write([]byte(`{"description":"ok"}`))
+						return
+					case "/repos/kurtisvg/github-iac/actions/permissions/workflow":
+						_, _ = w.Write([]byte(`{}`))
+						return
+					}
+					_, _ = w.Write([]byte(tc.labelsJSON))
+				}))
+				defer srv.Close()
+
+				c, _ := New("tok", repo, WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+				if _, err := c.Export(context.Background()); err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+					t.Fatalf("got %v, want %q", err, tc.wantSubstr)
+				}
+			})
+		}
+
+		errSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/kurtisvg/github-iac":
+				_, _ = w.Write([]byte(`{"description":"ok"}`))
+				return
+			case "/repos/kurtisvg/github-iac/actions/permissions/workflow":
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer errSrv.Close()
+		ec, _ := New("tok", repo, WithBaseURL(errSrv.URL), WithHTTPClient(errSrv.Client()))
+		if _, err := ec.Export(context.Background()); err == nil {
+			t.Fatal("expected labels API error")
 		}
 	})
 }
