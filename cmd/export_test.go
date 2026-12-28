@@ -29,6 +29,10 @@ func TestExportCommand(t *testing.T) {
 					"default_workflow_permissions":     "read",
 					"can_approve_pull_request_reviews": false,
 				})
+			case r.Method == http.MethodGet && r.URL.Path == "/repos/kurtisvg/github-iac/labels":
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{"name": "bug", "color": "d73a4a", "description": "Broken"},
+				})
 			default:
 				t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			}
@@ -50,6 +54,7 @@ func TestExportCommand(t *testing.T) {
 		issues, wiki := config.Bool(true), config.Bool(false)
 		readPerm := config.WorkflowPermissionsRead
 		canApprove := config.Bool(false)
+		bugDesc := config.LabelDescription("Broken")
 		want := config.Config{
 			Version: 1,
 			Repository: &config.RepositoryConfig{
@@ -63,6 +68,9 @@ func TestExportCommand(t *testing.T) {
 			Actions: &config.ActionsConfig{
 				DefaultWorkflowPermissions: &readPerm,
 				AllowCreateAndApprovePRs:   &canApprove,
+			},
+			Labels: &config.LabelsConfig{
+				"bug": {Color: "d73a4a", Description: &bugDesc},
 			},
 		}
 		got, err := config.Parse(".github/config.yaml", stdout.Bytes())
